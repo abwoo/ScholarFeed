@@ -67,9 +67,17 @@ class ArxivAdapter:
         self.source_id = source_id  # arXiv query, e.g. cat:cs.AI OR all:"EEG decoding"
 
     def fetch(self, since: dt.datetime | None = None, limit: int = 50) -> list[RawItem]:
-        qs = urllib.parse.urlencode({"search_query": self.source_id, "start": 0,
-                                     "max_results": limit, "sortBy": "submittedDate",
-                                     "sortOrder": "descending"})
+        # arXiv's id_list is a separate API parameter, not a search_query term:
+        # passing "id_list:2611.xxxxx" as search_query silently returns 0 items.
+        # (Found 2026-11-30 econ/math validation, when fetching full abstracts
+        # for the top-3 deep dives by arXiv ID.)
+        if self.source_id.startswith("id_list:"):
+            qs = urllib.parse.urlencode({"id_list": self.source_id[len("id_list:"):],
+                                         "max_results": limit})
+        else:
+            qs = urllib.parse.urlencode({"search_query": self.source_id, "start": 0,
+                                         "max_results": limit, "sortBy": "submittedDate",
+                                         "sortOrder": "descending"})
         kind, items = parse_feed_bytes(
             _get_with_retry(f"{API}?{qs}", {"User-Agent": "ScholarFeed/0.1"}))
         out = []

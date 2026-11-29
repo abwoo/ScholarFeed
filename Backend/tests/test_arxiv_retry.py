@@ -80,3 +80,19 @@ def test_backoff_is_exponential():
     assert ax.backoff_delay(1) == 4.0
     assert ax.backoff_delay(2) == 8.0
     assert ax.backoff_delay(0, retry_after="30") == 30.0
+
+
+def test_id_list_fetch_uses_id_list_param(monkeypatch):
+    # Regression: "id_list:2611.xxxxx" passed as search_query returned 0 items.
+    seen = {}
+
+    def fake_urlopen(req, timeout=30):
+        seen["url"] = req.full_url
+        return _Resp(ATOM)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(ax.time, "sleep", lambda s: None)
+    items = ax.ArxivAdapter("id_list:2611.34057").fetch(limit=1)
+    assert "id_list=2611.34057" in seen["url"]
+    assert "search_query" not in seen["url"]
+    assert len(items) == 1 and items[0].arxiv_id == "2611.00001"
