@@ -1,0 +1,262 @@
+import Foundation
+
+// MARK: - Paper (aligned with the backend Paper core model)
+//
+// Field-for-field the same names the backend uses, so APIClient can decode
+// backend JSON directly into this type:
+// id, title, authors, doi, pmid, arxivId, journal, publishedAt, abstract,
+// keywords, source, sourceType, openAccess, pdfUrl, versions.
+
+struct Paper: Identifiable, Codable, Hashable, Sendable {
+    var id: String              // DOI when available, else source-local ID
+    var title: String
+    var authors: [Author]
+    var doi: String?
+    var pmid: String?
+    var arxivId: String?
+    var journal: String?        // journal / container title, e.g. "Nature Neuroscience"
+    var publishedAt: Date?
+    var abstract: String?
+    var keywords: [String]
+    var source: String          // feed title or provider name
+    var sourceType: SourceType
+    var openAccess: Bool
+    var pdfUrl: URL?
+    var versions: [PaperVersion]
+
+    /// Short author string, e.g. "Zhang et al." — never invented; empty when unknown.
+    var authorSummary: String {
+        guard let first = authors.first else { return "" }
+        if authors.count == 1 { return first.displayName }
+        return "\(first.familyName) et al."
+    }
+
+    /// Deduplication key: DOI first (lowercased, trimmed), then arXiv ID,
+    /// then PMID, then a normalised title. See Core/Deduplication.swift.
+    var deduplicationKey: String {
+        Deduplication.key(for: self)
+    }
+}
+
+struct Author: Codable, Hashable, Sendable {
+    var givenName: String?
+    var familyName: String
+    var affiliation: String?
+    var orcid: String?
+
+    var displayName: String {
+        [givenName, familyName].compactMap { $0 }.joined(separator: " ")
+    }
+}
+
+struct PaperVersion: Codable, Hashable, Sendable {
+    var version: Int
+    var publishedAt: Date?
+    var pdfUrl: URL?
+    var comment: String?
+}
+
+enum SourceType: String, Codable, CaseIterable, Sendable {
+    case rss = "RSS"
+    case atom = "Atom"
+    case jsonFeed = "JSON Feed"
+    case googleScholar = "Google Scholar"
+    case pubMed = "PubMed"
+    case scopus = "Scopus"
+    case toc = "TOC"
+    case preprint = "Preprint"
+    case crossref = "Crossref"
+    case europePMC = "Europe PMC"
+    case arxiv = "arXiv"
+
+    var displayName: String { rawValue }
+}
+
+// MARK: - Journal
+
+struct Journal: Identifiable, Codable, Hashable, Sendable {
+    var id: String              // stable slug, e.g. "nature-neuroscience"
+    var name: String            // e.g. "Nature Neuroscience"
+    var publisher: String?
+    var rssURL: URL?
+    var tier: JournalTier       // Tier 1 daily / Tier 2 alternate days / Tier 3 keyword-only
+    var isSubscribed: Bool
+}
+
+enum JournalTier: Int, Codable, CaseIterable, Sendable {
+    case tier1 = 1, tier2, tier3
+
+    var displayName: String {
+        switch self {
+        case .tier1: return "Tier 1 · Daily"
+        case .tier2: return "Tier 2 · Alternate days"
+        case .tier3: return "Tier 3 · Keyword hits only"
+        }
+    }
+}
+
+// MARK: - Subscription & Collection
+
+/// One subscribed source: a journal TOC feed, a keyword alert, a DOI/author
+/// tracker, a PubMed query, or a preprint search. Mirrors the OPML categories
+/// in literature-subscriptions (01 Core top journals … 06 Preprints).
+struct Subscription: Identifiable, Codable, Hashable, Sendable {
+    var id: UUID
+    var title: String
+    var feedURL: URL?
+    var websiteURL: URL?
+    var sourceType: SourceType
+    var collectionID: UUID?
+    var feedStatus: FeedStatus
+    var updateFrequency: UpdateFrequency
+    var isPaused: Bool
+    var unreadCount: Int
+    var lastCheckedAt: Date?
+    var lastError: String?
+
+    init(
+        id: UUID = UUID(),
+        title: String,
+        feedURL: URL? = nil,
+        websiteURL: URL? = nil,
+        sourceType: SourceType = .rss,
+        collectionID: UUID? = nil,
+        feedStatus: FeedStatus = .active,
+        updateFrequency: UpdateFrequency = .daily,
+        isPaused: Bool = false,
+        unreadCount: Int = 0,
+        lastCheckedAt: Date? = nil,
+        lastError: String? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.feedURL = feedURL
+        self.websiteURL = websiteURL
+        self.sourceType = sourceType
+        self.collectionID = collectionID
+        self.feedStatus = feedStatus
+        self.updateFrequency = updateFrequency
+        self.isPaused = isPaused
+        self.unreadCount = unreadCount
+        self.lastCheckedAt = lastCheckedAt
+        self.lastError = lastError
+    }
+}
+
+/// Feed health, as shown in FeedsView. "Awaiting email" is for sources that
+/// only publish via email alerts (e.g. some Google Scholar alerts): the app
+/// never pretends those are live feeds.
+enum FeedStatus: String, Codable, CaseIterable, Sendable {
+    case active = "Active"
+    case redirected = "Redirected"
+    case notFound = "404"
+    case awaitingEmail = "Awaiting email"
+    case paused = "Paused"
+    case unknown = "Unknown"
+
+    var displayName: String { rawValue }
+}
+
+enum UpdateFrequency: String, Codable, CaseIterable, Sendable {
+    case hourly = "Hourly"
+    case daily = "Daily"
+    case alternateDays = "Alternate days"
+    case weekly = "Weekly"
+    case manual = "Manual"
+
+    var displayName: String { rawValue }
+}
+
+/// A user grouping of subscriptions. The six OPML categories ship as the
+/// default collections (see SampleData.collections).
+struct Collection: Identifiable, Codable, Hashable, Sendable {
+    var id: UUID
+    var name: String            // e.g. "01 Core top journals"
+    var sortOrder: Int
+    var isExpanded: Bool = true
+
+    init(id: UUID = UUID(), name: String, sortOrder: Int, isExpanded: Bool = true) {
+        self.id = id
+        self.name = name
+        self.sortOrder = sortOrder
+        self.isExpanded = isExpanded
+    }
+}
+
+// MARK: - Keyword clusters (520 keywords in 8 clusters)
+
+struct KeywordCluster: Identifiable, Codable, Hashable, Sendable {
+    var id: Int
+    var name: String
+    var keywords: [String]
+}
+
+// MARK: - Library: highlights, notes, tags, history
+
+struct Highlight: Identifiable, Codable, Hashable, Sendable {
+    var id: UUID
+    var paperID: String
+    var text: String
+    var note: String?
+    var color: HighlightColor
+    var createdAt: Date
+
+    init(id: UUID = UUID(), paperID: String, text: String, note: String? = nil, color: HighlightColor = .yellow, createdAt: Date = Date()) {
+        self.id = id
+        self.paperID = paperID
+        self.text = text
+        self.note = note
+        self.color = color
+        self.createdAt = createdAt
+    }
+}
+
+enum HighlightColor: String, Codable, CaseIterable, Sendable {
+    case yellow, green, blue, pink
+
+    var displayName: String { rawValue.capitalized }
+}
+
+struct PaperNote: Identifiable, Codable, Hashable, Sendable {
+    var id: UUID
+    var paperID: String
+    var body: String
+    var updatedAt: Date
+
+    init(id: UUID = UUID(), paperID: String, body: String, updatedAt: Date = Date()) {
+        self.id = id
+        self.paperID = paperID
+        self.body = body
+        self.updatedAt = updatedAt
+    }
+}
+
+struct ReadingHistoryEntry: Identifiable, Codable, Hashable, Sendable {
+    var id: UUID
+    var paperID: String
+    var title: String
+    var readAt: Date
+
+    init(id: UUID = UUID(), paperID: String, title: String, readAt: Date = Date()) {
+        self.id = id
+        self.paperID = paperID
+        self.title = title
+        self.readAt = readAt
+    }
+}
+
+// MARK: - Daily digest
+
+struct DailyDigest: Identifiable, Codable, Hashable, Sendable {
+    var id: UUID
+    var date: Date
+    var papers: [Paper]
+    var deepDivePaperIDs: [String]   // first 3: worth a deep read
+
+    var deepDivePapers: [Paper] {
+        papers.filter { deepDivePaperIDs.contains($0.id) }
+    }
+    var remainingPapers: [Paper] {
+        papers.filter { !deepDivePaperIDs.contains($0.id) }
+    }
+}

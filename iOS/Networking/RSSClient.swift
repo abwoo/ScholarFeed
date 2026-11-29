@@ -1,0 +1,197 @@
+import Foundation
+
+/// Local feed client: pulls RSS 2.0, Atom and JSON Feed directly, on-device.
+/// Used when no backend is configured, and as the offline fallback.
+/// Respects feed rate limits: one fetch per feed at a time, and callers
+/// should space refreshes (the literature-monitor plan caps Crossref-style
+/// bursts; RSS hosts get the same courtesy — no parallel hammering).
+///
+/// This client never scrapes Google Scholar pages and never bypasses a
+/// paywall: it only reads the feed XML/JSON the publisher itself serves.
+actor RSSClient {
+    private let session: URLSession
+    private let parser = FeedParser()
+
+    init(session: URLSession = .shared) {
+        self.session = session
+    }
+
+    enum FeedError: Error, LocalizedError {
+        case invalidURL
+        case badStatus(Int)
+        case unsupportedFormat
+        case parseFailed(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidURL: return "Feed URL is invalid."
+            case .badStatus(let code): return "Feed returned HTTP \(code)."
+            case .unsupportedFormat: return "Feed is not RSS, Atom or JSON Feed."
+            case .parseFailed(let detail): return "Could not parse feed: \(detail)"
+            }
+        }
+    }
+
+    /// Fetches one feed and returns its papers (deduplicated, newest first).
+    /// `feedStatus` reports the health outcome for FeedsView.
+    func fetchFeed(_ subscription: Subscription) async -> (papers: [Paper], status: FeedStatus) {
+        guard let url = subscription.feedURL else {
+            return ([], .awaitingEmail)
+        }
+        do {
+            let (data, response) = try await session.data(from: url)
+            if let http = response as? HTTPURLResponse, http.statusCode == 404 {
+                return ([], .notFound)
+            }
+            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                return ([], .unknown)
+            }
+            let papers = try parser.parse(data, sourceTitle: subscription.title, sourceType: subscription.sourceType)
+            let status: FeedStatus = (response as? HTTPURLResponse)?.url != url ? .redirected : .active
+            return (Deduplication.deduplicate(papers).sorted(by: { ($0.publishedAt ?? .distantPast) > ($1.publishedAt ?? .distantPast) }), status)
+        } catch {
+            return ([], .unknown)
+        }
+    }
+}
+
+// MARK: - Feed parsing (RSS 2.0 / Atom / JSON Feed, Foundation only)
+
+final class FeedParser: NSObject, XMLParserDelegate, @unchecked Sendable {
+    private var papers: [Paper] = []
+    private var currentItem: [String: String] = [:]
+    private var currentElement = ""
+    private var currentText = ""
+    private var inItem = false
+    private var sourceTitle = ""
+    private var sourceType: SourceType = .rss
+    private var parseError: Error?
+
+    func parse(_ data: Data, sourceTitle: String, sourceType: SourceType) throws -> [Paper] {
+        // JSON Feed first: it starts with "{".
+        if let first = data.first, first == UInt8(ascii: "{") {
+            return try parseJSONFeed(data, sourceTitle: sourceTitle, sourceType: sourceType)
+        }
+        self.sourceTitle = sourceTitle
+        self.sourceType = sourceType
+        self.papers = []
+        self.parseError = nil
+        let xml = XMLParser(data: data)
+        xml.delegate = self
+        guard xml.parse() else {
+            throw RSSClient.FeedError.parseFailed(parseError?.localizedDescription ?? "XML parse failed")
+        }
+        if let error = parseError { throw error }
+        return papers
+    }
+
+    private func parseJSONFeed(_ data: Data, sourceTitle: String, sourceType: SourceType) throws -> [Paper] {
+        struct JSONFeed: Decodable {
+            struct Item: Decodable {
+                var id: String?
+                var title: String?
+                var content_text: String?
+                var summary: String?
+                var url: String?
+                var external_url: String?
+                var date_published: String?
+                var authors: [JSONAuthor]?
+                struct JSONAuthor: Decodable { var name: String? }
+            }
+            var items: [Item]
+        }
+        let feed = try JSONDecoder().decode(JSONFeed.self, from: data)
+        let formatter = ISO8601DateFormatter()
+        return feed.items.compactMap { item in
+            guard let title = item.title, !title.isEmpty else { return nil }
+            let authors = (item.authors ?? []).compactMap { $0.name }.map {
+                Author(givenName: nil, familyName: $0, affiliation: nil, orcid: nil)
+            }
+            return Paper(
+                id: item.id ?? "jsonfeed-\(Deduplication.normalisedTitle(title))",
+                title: title,
+                authors: authors,
+                doi: nil, pmid: nil, arxivId: nil,
+                journal: sourceTitle,
+                publishedAt: item.date_published.flatMap(formatter.date(from:)),
+                abstract: item.summary ?? item.content_text,
+                keywords: [],
+                source: sourceTitle,
+                sourceType: sourceType,
+                openAccess: false,
+                pdfUrl: item.url.flatMap(URL.init(string:)),
+                versions: []
+            )
+        }
+    }
+
+    // MARK: XMLParserDelegate (RSS <item> and Atom <entry>)
+
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        if elementName == "item" || elementName == "entry" {
+            inItem = true
+            currentItem = [:]
+            if elementName == "entry", let href = attributeDict["href"] {
+                currentItem["link"] = href
+            }
+        }
+        currentElement = elementName
+        currentText = ""
+        if elementName == "link", inItem, let href = attributeDict["href"], !href.isEmpty {
+            currentItem["link"] = href
+        }
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        currentText += string
+    }
+
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        guard inItem else { return }
+        if elementName == "item" || elementName == "entry" {
+            if let paper = makePaper(from: currentItem) { papers.append(paper) }
+            inItem = false
+            return
+        }
+        let value = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !value.isEmpty {
+            switch elementName {
+            case "title": currentItem["title"] = value
+            case "link": if currentItem["link"] == nil { currentItem["link"] = value }
+            case "description", "summary": currentItem["abstract"] = value
+            case "pubDate", "published", "updated": currentItem["date"] = value
+            case "guid", "id": currentItem["guid"] = value
+            case "dc:creator", "author": currentItem["author"] = value
+            default: break
+            }
+        }
+    }
+
+    func parser(_ parser: XMLParser, parseErrorOccurred parseError: Error) {
+        self.parseError = parseError
+    }
+
+    private func makePaper(from item: [String: String]) -> Paper? {
+        guard let title = item["title"], !title.isEmpty else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        let date = item["date"].flatMap(formatter.date(from:)) ?? item["date"].flatMap(ISO8601DateFormatter().date(from:))
+        let authors: [Author] = item["author"].map { [Author(givenName: nil, familyName: $0, affiliation: nil, orcid: nil)] } ?? []
+        return Paper(
+            id: item["guid"] ?? "rss-\(Deduplication.normalisedTitle(title))",
+            title: title,
+            authors: authors,
+            doi: nil, pmid: nil, arxivId: nil,
+            journal: sourceTitle,
+            publishedAt: date,
+            abstract: item["abstract"],
+            keywords: [],
+            source: sourceTitle,
+            sourceType: sourceType,
+            openAccess: false,
+            pdfUrl: item["link"].flatMap(URL.init(string:)),
+            versions: []
+        )
+    }
+}

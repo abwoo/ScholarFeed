@@ -1,0 +1,8 @@
+# Mail-to-Feed Engine dependencies.
+# Standard library covers email parsing, IMAP, HTTP. Only HTML parsing
+# needs third-party packages; the engine degrades to a stdlib fallback
+# (html.parser) when they are absent, so these are recommended, not fatal.
+beautifulsoup4>=4.12
+lxml>=5.0
+# Dev / test only:
+pytest>=8.0

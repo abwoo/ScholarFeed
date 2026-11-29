@@ -1,0 +1,85 @@
+# ScholarFeed iOS — XcodeGen project
+# Generate with: xcodegen generate  (requires XcodeGen, `brew install xcodegen`)
+# Then open ScholarFeed.xcodeproj in Xcode 26 on macOS.
+# Deployment target: iOS 26.0. Swift 6. No third-party dependencies.
+# Persistence decision: SwiftData only (see iOS/README.md). GRDB was
+# considered and deliberately NOT used, so there is exactly one store.
+
+name: ScholarFeed
+options:
+  bundleIdPrefix: com.abwoo.scholarfeed
+  deploymentTarget:
+    iOS: "26.0"
+  xcodeVersion: "26.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  ScholarFeed:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - path: Core
+      - path: DesignSystem
+      - path: Networking
+      - path: Persistence
+      - path: Features
+      - path: Resources
+    info:
+      path: Resources/Info.plist
+      properties:
+        CFBundleDisplayName: ScholarFeed
+        UILaunchStoryboardName: ""
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.abwoo.scholarfeed
+        INFOPLIST_FILE: Resources/Info.plist
+        CODE_SIGN_STYLE: Automatic
+    dependencies:
+      - target: ScholarFeedWidgets
+      - target: ScholarFeedShareExtension
+    scheme:
+      test:
+        gatherCoverageData: true
+  ScholarFeedWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widgets
+      - path: Core
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.abwoo.scholarfeed.widgets
+        INFOPLIST_FILE: Widgets/WidgetInfo.plist
+  ScholarFeedShareExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Extensions/ShareExtension
+      - path: Core
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.abwoo.scholarfeed.share
+        INFOPLIST_FILE: Extensions/ShareExtension/ShareInfo.plist
+  ScholarFeedTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+      # Core sources are compiled directly into the test bundle (no @testable
+      # import of the app target): the tests cover pure logic only.
+      - path: Core
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.abwoo.scholarfeed.tests
+        # No host app: logic tests run without launching the UI.

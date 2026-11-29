@@ -1,0 +1,51 @@
+# ScholarFeed 路线图
+
+> 路线图 01–07（按任务书）。状态截至 2026-11-30 联调收尾；每项状态见 `ACCEPTANCE.md`（14 项验收清单）。
+
+## 01 · 订阅与导入（核心已通，待真实入库）
+
+- [x] OPML 解析/导出：`Backend/adapters/rss/opml.py`（`parse_opml` / `export_opml`），API 端点 `POST /feeds/opml/import`、`GET /feeds/opml/export` 已通。
+- [x] 种子导入脚本（dry-run 真实计数）：v2 OPML 6 分类 367 条（01 核心顶刊 41、02 EEG 与脑机接口核心 30、03 神经科学与认知临床 29、04 AI 与智能体 102、05 信号硬件与方法 69、06 预印本与综合 96），去重后 367；期刊 280、关键词 520；Pending OPML 500 条仅解析未验证（5 分类：01 顶刊 1、02 EEG/BCI 112、03 神经临床 157、04 AI 26、05 信号硬件 204）。
+- [ ] 非 dry-run 入库：种子脚本写库路径尚未真实跑过（需 Postgres）。
+- [ ] OPML 导出接数据库：目前导出空订阅。
+
+## 02 · 订阅源健康与解析
+
+- [x] RSS/Atom 解析：`adapters/rss/parser.py`，RSS/Atom/JSON Feed 识别。
+- [x] Feed Health 检查：`adapters/rss/health.py`（HTTP 状态、重定向、XML 形态、解析成功率、空/过期判定）；2026-11-30 抽测 10 条真实 URL：8 条 ok，2 条 empty（`rss.arxiv.org` 的 `physics.med-ph`、`q-bio.NC`，HTTP 200 但 0 项）。
+- [ ] 全量 367 条健康普查：未跑（抽测只覆盖 01–05 类，未覆盖 06 类）。
+- [ ] 健康结果持久化到 `FeedHealth` 表并在 `GET /health/feeds` 展示：端点仍为空占位。
+
+## 03 · 邮件提醒入站
+
+- [x] 10 个解析器 + 路由 + 27 个测试（自造样本），见 `Documentation/mail-to-feed.md`。
+- [ ] 真实邮件验证、Cloudflare 部署、IMAP 实测、CNKI 真实格式验证（均未做，缺域名与真实邮件）。
+- [ ] 解析结果接入 Backend（`adapters/email/` 为占位）。
+
+## 04 · 学术来源适配器
+
+- [x] 已实现：arXiv、bioRxiv/medRxiv、PubMed、Crossref（含 429 退避）、OpenAlex、Europe PMC、Semantic Scholar、OSF。
+- [ ] NEEDS_AUTH（未验证、无 Key）：IEEE、ScienceDirect、Research Square、SSRN。Scopus / WoS API 未验证。CNKI 无公开渠道。
+- [ ] 真实网络调用：全部适配器均未跑过真实网络请求（Feed Health 抽测除外，那是 RSS 直连）。
+
+## 05 · 论文处理：去重、版本、相关度、日报
+
+- [x] DOI/PMID/arXiv 精确去重 + 标题相似度（rapidfuzz），测试覆盖。
+- [x] 预印本/正式版以 `PaperVersion` 关联（不合并、不删除）。
+- [x] 相关度评分、分类、日报模板（`intelligence/`）。
+- [ ] 日报取数接线：`scheduler/tasks.py:generate_daily_digest` 目前以空论文列表生成（返回结构正确、内容为空），需接 DB 取数并持久化 `Digest` 行。
+- [ ] 搜索接库：`GET /search` 的 `results` 恒为空，FTS 查询串已实现、SQL 接线待做。
+
+## 06 · iOS 客户端
+
+- [x] 29 个文件、25 个 Swift 文件 2920 行；XcodeGen（`project.yml`，4 个 target）；iOS 26+、Swift 6、零第三方依赖；SwiftData 持久化；Today / Feeds / Library / Reader / Search / AddFeed / Settings 七个功能区 + Widget + Share Extension。
+- [x] 契约对齐（2026-11-30 联调 D）：`/api/v1` 双挂、Paper 字符串 id、digest 结构化列表；`APIClient.fetchToday()` 已改走 `GET /api/v1/digests/today`。
+- [ ] **未在 Xcode 编译**：本机无 `swiftc` / `xcodebuild`（Linux）；只做了括号平衡（25 文件全通过）、3 个 plist 有效性、`project.yml` YAML 有效性检查。首次在 Mac 上必做：`xcodegen generate` → ⌘R → ⌘U（4 组测试）→ 真机走查。
+- [ ] 剩余 iOS 缺口（见 `iOS/README.md` 遗留问题）：无 AppIcon / Assets.xcassets；Widget 数据未打通；分享扩展交接未闭环；OPML 导入仅内存态；subscriptions 形状未对齐；search 未接库；AI 摘要无端点。
+
+## 07 · 部署与推送
+
+- [x] `docker-compose.yml`（postgres + redis + api + worker）、`Backend/Dockerfile`、`Infrastructure/init.sql`、`.env.example`（仅占位）。
+- [ ] `docker compose up` 未跑（本机无 docker）；FastAPI 真实启动未跑（只用 SQLite TestClient 验证过应用可启动、路由可通）；Postgres 下的启动未验证。
+- [ ] APNs 未配置：`notifications/apns.py` 为占位，调用即抛 `APNsNotConfigured`；需 Apple 开发者账号（.p8 密钥、Key ID、Team ID、Bundle ID）。
+- [ ] iPhone 真机验证：全部核心功能均未在真机验证（见 `ACCEPTANCE.md` 第 14 项）。

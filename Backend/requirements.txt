@@ -1,0 +1,19 @@
+# ScholarFeed Backend — pin major versions only; install with pip install -r requirements.txt
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30,<1
+sqlalchemy>=2.0,<3
+psycopg[binary]>=3.2,<4
+alembic>=1.13,<2
+redis>=5.0,<6
+celery>=5.4,<6
+feedparser>=6.0,<7
+lxml>=5.0,<6
+beautifulsoup4>=4.12,<5
+httpx>=0.27,<1
+pydantic>=2.9,<3
+pydantic-settings>=2.6,<3
+python-dateutil>=2.9,<3
+rapidfuzz>=3.0,<4
+opml>=0.2,<1
+pytest>=8.0,<9
+pytest-asyncio>=0.24,<1

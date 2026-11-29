@@ -1,0 +1,31 @@
+"""FastAPI entrypoint: Universal Feed Engine + Academic Engine."""
+from fastapi import FastAPI
+
+from api.routers import digests, feeds, health, papers, search, subscriptions
+
+app = FastAPI(title="ScholarFeed API", version="0.1.0",
+              description="Academic Feed Reader backend: Reeder-style reading + Feedly-style subscriptions + Scholar-style tracking. Paper is the core entity.")
+
+# Contract alignment (2026-11-30, integration pass D): the iOS client was
+# written against /api/v1, the backend originally mounted bare routes only.
+# Both are now served: bare routes stay for backward compatibility, and the
+# same routers are mounted a second time under /api/v1. See
+# Documentation/api.md for the canonical contract.
+app.include_router(health.router)
+app.include_router(papers.router, prefix="/papers", tags=["papers"])
+app.include_router(subscriptions.router, prefix="/subscriptions", tags=["subscriptions"])
+app.include_router(feeds.router, prefix="/feeds", tags=["feeds"])
+app.include_router(search.router, prefix="/search", tags=["search"])
+app.include_router(digests.router, prefix="/digests", tags=["digests"])
+
+app.include_router(health.router, prefix="/api/v1")
+app.include_router(papers.router, prefix="/api/v1/papers", tags=["papers"])
+app.include_router(subscriptions.router, prefix="/api/v1/subscriptions", tags=["subscriptions"])
+app.include_router(feeds.router, prefix="/api/v1/feeds", tags=["feeds"])
+app.include_router(search.router, prefix="/api/v1/search", tags=["search"])
+app.include_router(digests.router, prefix="/api/v1/digests", tags=["digests"])
+
+
+@app.get("/")
+def root():
+    return {"service": "scholarfeed-api", "version": "0.1.0", "docs": "/docs"}

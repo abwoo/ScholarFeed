@@ -1,0 +1,35 @@
+From: Some Newsletter <news@unknown-sender.example.org>
+To: scholarfeed-alerts@example.com
+Subject: =?utf-8?b?5pys5ZGo5a2m5pyv6YCf6YCS77yI5ZCrIERPSSDpk77mjqXvvIkg5Lul?=
+ =?utf-8?b?5LiL6K665paH5qCH6aKY44CB5L2c6ICF44CB5pyf5YiK5Z2H5Li66Jma5p6E56S6?=
+ =?utf-8?b?5L6L77yM5LuF55So5LqO5rWL6K+V6YKu5Lu26Kej5p6Q5qC85byP77yM5LiN5Luj?=
+ =?utf-8?b?6KGo55yf5a6e6K665paH44CC?=
+Message-ID: <sample-generic_with_dois.eml@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="===============0738813173625278906=="
+
+--===============0738813173625278906==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: base64
+
+5Lul5LiL6K665paH5qCH6aKY44CB5L2c6ICF44CB5pyf5YiK5Z2H5Li66Jma5p6E56S65L6L77yM
+5LuF55So5LqO5rWL6K+V6YKu5Lu26Kej5p6Q5qC85byP77yM5LiN5Luj6KGo55yf5a6e6K665paH
+44CCCgrnpLrkvovorrrmlocgQe+8muiZmuaehOeahCBFRUcg56CU56m25LiAIGh0dHBzOi8vZG9p
+Lm9yZy9FWEFNUExFLURPSS1HRU5FUklDLTAxCuekuuS+i+iuuuaWhyBC77ya6Jma5p6E55qEIEVF
+RyDnoJTnqbbkuowgaHR0cHM6Ly9kb2kub3JnL0VYQU1QTEUtRE9JLUdFTkVSSUMtMDIK
+
+--===============0738813173625278906==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: base64
+MIME-Version: 1.0
+
+PGh0bWw+PGJvZHk+PHA+5Lul5LiL6K665paH5qCH6aKY44CB5L2c6ICF44CB5pyf5YiK5Z2H5Li6
+6Jma5p6E56S65L6L77yM5LuF55So5LqO5rWL6K+V6YKu5Lu26Kej5p6Q5qC85byP77yM5LiN5Luj
+6KGo55yf5a6e6K665paH44CCPC9wPjxwPjxhIGhyZWY9Imh0dHBzOi8vZG9pLm9yZy9FWEFNUExF
+LURPSS1HRU5FUklDLTAxIj7npLrkvovorrrmlocgQe+8muiZmuaehOeahCBFRUcg56CU56m25LiA
+PC9hPjwvcD48cD48YSBocmVmPSJodHRwczovL2RvaS5vcmcvRVhBTVBMRS1ET0ktR0VORVJJQy0w
+MiI+56S65L6L6K665paHIELvvJromZrmnoTnmoQgRUVHIOeglOeptuS6jDwvYT48L3A+PC9ib2R5
+PjwvaHRtbD4K
+
+--===============0738813173625278906==--

@@ -1,0 +1,61 @@
+"""Dedup: DOI / PMID / arXiv ID exact match first; otherwise title + author + year
+similarity. Preprint vs published are linked via PaperVersion, never merged/deleted.
+
+Similarity: normalised title token Jaccard + author overlap + same year. Thresholds
+are conservative (0.85 title) so distinct papers are not collapsed.
+"""
+from __future__ import annotations
+
+import re
+
+try:
+    from rapidfuzz.fuzz import token_set_ratio
+except ImportError:  # fallback when rapidfuzz is unavailable (tests / minimal env)
+    from difflib import SequenceMatcher
+
+    def token_set_ratio(a: str, b: str) -> float:
+        return SequenceMatcher(None, a, b).ratio() * 100
+
+STOP = set("the a an of and in on for to with from by using via based novel new study".split())
+WORD = re.compile(r"[a-z0-9]+")
+
+
+def norm_title(title: str) -> str:
+    words = [w for w in WORD.findall(title.lower()) if w not in STOP]
+    return " ".join(sorted(set(words)))
+
+
+def title_similarity(a: str, b: str) -> float:
+    """0-100 token-set ratio on normalised titles (RapidFuzz)."""
+    return token_set_ratio(norm_title(a), norm_title(b))
+
+
+def author_overlap(a: list[str], b: list[str]) -> float:
+    sa = {x.lower().strip() for x in a}
+    sb = {x.lower().strip() for x in b}
+    if not sa or not sb:
+        return 0.0
+    return len(sa & sb) / max(len(sa), len(sb))
+
+
+def is_duplicate(candidate: dict, existing: dict,
+                 title_threshold: float = 85.0) -> tuple[bool, str]:
+    """candidate/existing are normalised Paper dicts. Returns (is_dup, reason)."""
+    for key in ("doi", "pmid", "arxiv_id"):
+        if candidate.get(key) and candidate.get(key) == existing.get(key):
+            return True, f"exact {key} match"
+    sim = title_similarity(candidate.get("title", ""), existing.get("title", ""))
+    same_year = (candidate.get("published_date") and existing.get("published_date")
+                 and candidate["published_date"].year == existing["published_date"].year)
+    overlap = author_overlap(candidate.get("authors", []), existing.get("authors", []))
+    if sim >= title_threshold and (same_year or overlap >= 0.5):
+        return True, f"title similarity {sim:.0f} + year/author match"
+    return False, ""
+
+
+def link_versions(preprint: dict, published: dict) -> dict:
+    """Build the PaperVersion link between a preprint and its published version."""
+    return {"preprint_doi_or_arxiv": preprint.get("arxiv_id") or preprint.get("doi"),
+            "published_doi": published.get("doi"),
+            "relation": "preprint_of",
+            "note": "linked, not merged: both records are kept"}

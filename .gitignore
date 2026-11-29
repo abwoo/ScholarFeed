@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+# Secrets / env
+.env
+.env.local
+*.pem
+*.key
+*.p8
+Secrets/
+# iOS / Xcode
+DerivedData/
+*.xcuserdata/
+*.xcuserstate
+build/
+*.ipa
+*.dSYM.zip
+# OS
+.DS_Store
+Thumbs.db
+# Node / misc
+node_modules/
