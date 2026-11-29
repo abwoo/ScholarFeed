@@ -3,6 +3,9 @@ Rate limit: arXiv asks for ≤1 req / 3 s; the scheduler enforces the gap."""
 from __future__ import annotations
 
 import datetime as dt
+import http.client
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -11,6 +14,49 @@ from adapters.registry import register
 from adapters.rss.parser import parse_feed_bytes
 
 API = "http://export.arxiv.org/api/query"
+MAX_RETRIES = 3
+
+
+def backoff_delay(attempt: int, retry_after: str | None = None) -> float:
+    """Exponential backoff: 2s, 4s, 8s; Retry-After header wins when present."""
+    if retry_after:
+        try:
+            return max(float(retry_after), 1.0)
+        except ValueError:
+            pass
+    return 2.0 * (2 ** attempt)
+
+
+def _get_with_retry(url: str, headers: dict, max_retries: int = MAX_RETRIES,
+                    sleep=None) -> bytes:
+    """GET with retry on transient failures.
+
+    arXiv's export API intermittently drops connections (RemoteDisconnected)
+    even on queries that succeed minutes later, so a single failure must not
+    mark the source dead. Retries cover dropped connections, timeouts and
+    429/503; other HTTP errors raise immediately.
+    """
+    sleep = sleep or time.sleep
+    last_exc: Exception | None = None
+    for attempt in range(max_retries + 1):
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as res:
+                return res.read()
+        except urllib.error.HTTPError as e:
+            last_exc = e
+            if e.code in (429, 503) and attempt < max_retries:
+                sleep(backoff_delay(attempt, e.headers.get("Retry-After")))
+                continue
+            raise
+        except (http.client.RemoteDisconnected, urllib.error.URLError,
+                TimeoutError, ConnectionError, OSError) as e:
+            last_exc = e
+            if attempt < max_retries:
+                sleep(backoff_delay(attempt))
+                continue
+            raise
+    raise last_exc  # type: ignore[misc]
 
 
 @register("arxiv")
@@ -24,9 +70,8 @@ class ArxivAdapter:
         qs = urllib.parse.urlencode({"search_query": self.source_id, "start": 0,
                                      "max_results": limit, "sortBy": "submittedDate",
                                      "sortOrder": "descending"})
-        req = urllib.request.Request(f"{API}?{qs}", headers={"User-Agent": "ScholarFeed/0.1"})
-        with urllib.request.urlopen(req, timeout=30) as res:
-            kind, items = parse_feed_bytes(res.read())
+        kind, items = parse_feed_bytes(
+            _get_with_retry(f"{API}?{qs}", {"User-Agent": "ScholarFeed/0.1"}))
         out = []
         for it in items:
             arxiv_id = None
@@ -34,23 +79,29 @@ class ArxivAdapter:
                 arxiv_id = it.url.rstrip("/").split("/")[-1].replace("v1", "").replace("v2", "")
             it.arxiv_id = arxiv_id
             it.extra["source"] = "arxiv"
+            # The Atom feed title here is the API query string
+            # ("ArXiv Query: search_query=..."), not a journal — never use it
+            # as the journal. Preprints are labelled with the server name.
+            it.journal = "arXiv"
+            it.extra["journal_source"] = "preprint_server"
             out.append(it)
         return out
 
     def fetch_rss(self, category: str = "cs.AI", limit: int = 50) -> list[RawItem]:
         """arXiv RSS per category, e.g. https://rss.arxiv.org/rss/cs.AI (same 3 s gap rule)."""
-        req = urllib.request.Request(f"https://rss.arxiv.org/rss/{category}",
-                                     headers={"User-Agent": "ScholarFeed/0.1"})
-        with urllib.request.urlopen(req, timeout=20) as res:
-            _, items = parse_feed_bytes(res.read())
+        _, items = parse_feed_bytes(_get_with_retry(
+            f"https://rss.arxiv.org/rss/{category}", {"User-Agent": "ScholarFeed/0.1"}))
+        for it in items[:limit]:
+            it.journal = "arXiv"
+            it.extra["journal_source"] = "preprint_server"
         return items[:limit]
 
     def health_check(self) -> HealthResult:
         try:
-            req = urllib.request.Request(f"{API}?search_query=all:electron&max_results=1",
-                                         headers={"User-Agent": "ScholarFeed/0.1"})
-            with urllib.request.urlopen(req, timeout=20) as res:
-                return HealthResult(source_id=self.source_id, ok=res.status == 200,
-                                    http_status=res.status, status="ok" if res.status == 200 else "error")
+            # Small probe, same retry policy as fetch: one dropped connection
+            # must not report the source dead.
+            _get_with_retry(f"{API}?search_query=all:electron&max_results=1",
+                            {"User-Agent": "ScholarFeed/0.1"})
+            return HealthResult(source_id=self.source_id, ok=True, http_status=200, status="ok")
         except Exception as e:  # noqa: BLE001
             return HealthResult(source_id=self.source_id, ok=False, status="error", detail=str(e))

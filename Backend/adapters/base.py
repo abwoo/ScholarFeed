@@ -27,7 +27,10 @@ class HealthResult:
     source_id: str
     ok: bool
     http_status: int | None = None
-    status: str = "unknown"  # ok | stale | empty | error | rate_limited | not_xml
+    # ok | stale | empty | error | rate_limited | not_xml | not_applicable
+    # not_applicable: this checker does not apply to the source (e.g. check_feed
+    # called on a JSON API endpoint) — use the source adapter's health_check.
+    status: str = "unknown"
     items: int = 0
     latest_date: dt.datetime | None = None
     detail: str = ""

@@ -21,8 +21,14 @@ TIER1_JOURNALS = ["Nature", "Science", "Cell", "Neuron", "Nature Neuroscience",
 
 
 def poll_sources(source_specs: list[dict], since: dt.datetime | None = None,
-                 seen_dois: set[str] | None = None) -> dict:
-    """source_specs: [{source_type, source_id, ...}]. Returns counts + new items."""
+                 seen_dois: set[str] | None = None,
+                 keywords: list[str] | None = None) -> dict:
+    """source_specs: [{source_type, source_id, ...}]. Returns counts + new items.
+
+    keywords (optional, generic): forwarded to adapters that support
+    pre-ingest topic filtering (bioRxiv/medRxiv bulk endpoints); empty means
+    no filtering. A spec may also carry its own "keywords" key.
+    """
     since = since or (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1))
     limiter = RateLimiter()
     all_new: list[RawItem] = []
@@ -32,7 +38,11 @@ def poll_sources(source_specs: list[dict], since: dt.datetime | None = None,
         try:
             adapter = get_adapter(stype, sid, limiter=limiter) if stype == "crossref" \
                 else get_adapter(stype, sid)
-            items = adapter.fetch(since=since)
+            spec_keywords = spec.get("keywords", keywords)
+            if stype in ("biorxiv", "medrxiv"):
+                items = adapter.fetch(since=since, keywords=spec_keywords)
+            else:
+                items = adapter.fetch(since=since)
             new, dup = batch_dedup(items, seen_dois)
             report["sources"].append({"type": stype, "id": sid, "fetched": len(items),
                                      "new": len(new), "duplicates": len(dup)})

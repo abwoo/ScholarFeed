@@ -24,14 +24,19 @@ class BioRxivAdapter:
     def __init__(self, source_id: str = "biorxiv", **kwargs):
         self.source_id = source_id  # "biorxiv" or "medrxiv"
 
-    def fetch(self, since: dt.datetime | None = None, limit: int = 50) -> list[RawItem]:
+    def fetch(self, since: dt.datetime | None = None, limit: int = 50,
+              keywords: list[str] | None = None) -> list[RawItem]:
+        """The /details endpoint returns a whole time window unfiltered, so
+        items are topic-filtered here before they are returned for ingest.
+        keywords=None/empty means no filtering (caller supplies the topic's
+        keywords; nothing topic-specific is built into this adapter)."""
         since = since or (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1))
         start = since.strftime("%Y-%m-%d")
         end = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
         url = f"https://api.{self.source_id}.org/details/{self.source_id}/{start}/{end}/0/json"
         data = _get_json(url)
         items = []
-        for rec in data.get("collection", [])[:limit]:
+        for rec in data.get("collection", []):
             items.append(RawItem(
                 title=rec.get("title", ""), abstract=rec.get("abstract"),
                 authors=[a.strip() for a in (rec.get("authors") or "").split(";") if a.strip()],
@@ -40,7 +45,10 @@ class BioRxivAdapter:
                 url=f"https://doi.org/{rec['doi']}" if rec.get("doi") else None,
                 published=_parse(rec.get("date")),
                 extra={"category": rec.get("category"), "version": rec.get("version")}))
-        return items
+        if keywords:
+            from ingestion.topic_filter import filter_items_by_keywords
+            items = filter_items_by_keywords(items, keywords)
+        return items[:limit]
 
     def health_check(self) -> HealthResult:
         try:

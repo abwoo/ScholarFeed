@@ -17,7 +17,7 @@
 | 5 | 演示种子非 dry-run 入库 | 只跑过 dry-run；写库路径未执行 | Postgres 就绪后 `seed_demo.py --write` 跑一次并核对行数为 5 |
 | 6 | 日报取数接线 | `scheduler/tasks.py:generate_daily_digest` 以空论文列表生成日报（结构正确、内容为空）；`Digest` 行不持久化 | 接 DB 取数 + 写 `Digest` 行 + 08:30 beat 实测 |
 | 7 | 搜索接库 | `GET /search` 的 `results` 恒为空 | 接 Postgres FTS / pgvector 查询 |
-| 8 | 真实网络调用（适配器） | 全部学术 API 适配器未跑过真实请求；唯一真实网络验证是 Feed Health 抽测（10 条 RSS，8 ok / 2 empty） | 逐个适配器跑真实查询并记录 |
+| 8 | 真实网络调用（适配器） | 2026-11-30 EEG/BCI 切口验证已跑过真实请求：PubMed、arXiv API、bioRxiv API、Europe PMC REST、JNE RSS、Nature 主刊/主题 RSS（见 `Documentation/validation-eeg-bci.md`）；Crossref / OpenAlex / Semantic Scholar / OSF 仍未跑真实查询 | 逐个剩余适配器跑真实查询并记录 |
 | 9 | 邮件真实验证 | 全部 10 个解析器只在自造样本上通过；无真实邮件跑通过 | 用户提供真实提醒邮件逐源验证 |
 | 10 | Cloudflare 部署 | `cloudflare_worker.js` 未部署 | 用户提供 Cloudflare 托管域名 + 转发/目标地址 |
 | 11 | IMAP 实测 | 未连过真实邮箱 | 配好转发地址后实测收件 |
@@ -38,7 +38,9 @@
 ## 3. 抽测中发现的真实问题
 
 - `rss.arxiv.org/rss/physics.med-ph` 与 `rss.arxiv.org/rss/q-bio.NC`：HTTP 200 但解析出 0 项，`check_feed` 判为 `empty`（2026-11-30 抽测）。可能原因：该分类近期无新内容，或 `rss.arxiv.org` 对该路径返回空 feed；需后续复查，不宜直接判为失效源。
+- 已失效的订阅地址（DEPRECATED，2026-11-30 复测）：`nature.com/nneuro.rss`（303 跳转到登录页、跟随后 404）；替代地址 `nature.com/subjects/neuroscience.rss`（30 项，ok）与 `nature.com/neuro.rss`（8 项，ok）可用。Europe PMC search RSS（`europepmc.org/searchrss`）本机云端 IP 被 Cloudflare 403 拦，REST API 仍是支持的路径，403 不代表源已死。
 - EmailWorker 测试必须从项目根目录跑（`tests/conftest.py` 用包名导入 `EmailWorker.mime`）；在 `EmailWorker/` 内跑会报 `ModuleNotFoundError`。这是调用方式问题，不是代码 bug。
+- 本机跑测试需 `PYTHONPATH=$HOME/.local/lib/python3.12/site-packages python3 -m pytest`，因 pytest / beautifulsoup4 是 pip `--user` 装到用户目录的，不在系统 Python 路径里；直接 `python3 -m pytest` 会报 `No module named pytest`。
 
 ## 4. 全局禁令遵守情况
 

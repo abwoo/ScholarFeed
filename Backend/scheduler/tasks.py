@@ -52,7 +52,19 @@ def generate_daily_digest(user_id: int = 1) -> dict:
 
 @celery_app.task(name="scheduler.tasks.check_feed_health")
 def check_feed_health(url: str) -> dict:
+    # check_feed itself retries transient network errors and returns
+    # "not_applicable" for JSON API endpoints instead of a false failure.
     from adapters.rss.health import check_feed
     r = check_feed(url)
+    return {"source_id": r.source_id, "ok": r.ok, "status": r.status,
+            "http_status": r.http_status, "items": r.items, "detail": r.detail}
+
+
+@celery_app.task(name="scheduler.tasks.check_source_health")
+def check_source_health_task(source_type: str, source_id: str) -> dict:
+    """Health check routed by source kind: RSS/Atom via check_feed, API
+    sources via their adapter's health_check (see adapters/rss/health.py)."""
+    from adapters.rss.health import check_source_health
+    r = check_source_health(source_type, source_id)
     return {"source_id": r.source_id, "ok": r.ok, "status": r.status,
             "http_status": r.http_status, "items": r.items, "detail": r.detail}

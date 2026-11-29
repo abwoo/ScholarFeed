@@ -28,8 +28,9 @@ Europe PMC REST API、期刊公开 RSS、Crossref / OpenAlex / Semantic Scholar
 | Europe PMC：EEG brain-computer interface | REST search，resultType=core | 25 | ok |
 | Journal of Neural Engineering RSS | iopscience.iop.org/journal/rss/1741-2552 | 10 | ok，最新 2026-11-27 |
 | Nature 主刊 RSS | nature.com/nature.rss | 20（取前 20，源共 75 项） | ok，最新 2026-11-27 |
-| Nature Neuroscience RSS | nature.com/nneuro.rss | 0 | **HTTP 404，地址已失效** |
-| Nature Neuroscience 替代地址 | nature.com/subjects/neuroscience.rss | 30 | ok（同主题的可用替代源） |
+| Nature Neuroscience RSS | nature.com/nneuro.rss | 0 | **已失效，见下（2026-11-30 复测：303 跳转到登录页，最终 404）** |
+| Nature Neuroscience 替代地址 1 | nature.com/subjects/neuroscience.rss | 30 | ok（同主题的可用替代源） |
+| Nature Neuroscience 替代地址 2 | nature.com/neuro.rss | 8 | ok（2026-11-30 复测，`check_feed` 判 ok；iOS 测试用的就是这个地址） |
 
 合计原始池：170 条（含重试补拉的 arXiv 与 Nature 主题 RSS）。
 
@@ -214,7 +215,9 @@ RSS 类用 `adapters/rss/health.py:check_feed`（HTTP、重定向、XML、
 | JNE RSS | check_feed | ok，HTTP 200，10 项，最新 2026-11-27 |
 | Nature 主刊 RSS | check_feed | ok，HTTP 200，75 项，最新 2026-11-27 |
 | Nature Neuroscience 主题 RSS | check_feed | ok，HTTP 200，30 项 |
-| Nature Neuroscience nneuro.rss | check_feed | **失效，HTTP 404** |
+| Nature Neuroscience neuro.rss | check_feed | ok，HTTP 200，8 项（2026-11-30 复测） |
+| Nature Neuroscience nneuro.rss | check_feed | **已失效（DEPRECATED）**：2026-11-30 复测先 303 跳转到 `idp.nature.com/authorize` 登录页，跟随后最终 404；不要再用这个地址，改用上面两个替代地址 |
+| Europe PMC search RSS | check_feed（手工 curl 复测） | **HTTP 403，Cloudflare “Just a moment...” 挑战页**：端点存在，但本机云端 IP 被拦（2026-11-30 复测，与早先报告一致）；REST API 仍是支持的路径，403 不代表源已死 |
 | arXiv RSS q-bio.NC / cs.AI | check_feed | HTTP 200 但 0 项（空） |
 
 **check_feed 的误判（已确认）：** 对 PubMed einfo、arXiv API、bioRxiv
@@ -261,19 +264,63 @@ JSON API 不在它的判定范围内。API 的健康应以 adapter `health_check
 - **验证：** Backend 全量测试仍 29 通过；arXiv `all:EEG` / `cat:q-bio.NC` /
   OR 检索各 10 条均带正确 URL 与 ID。
 
-## 6. 本次发现的其他问题（未修，留待后续）
+## 6. 本次发现的其他问题 — 2026-11-30 修复后复核
 
-1. **PubMed 适配器不填发表日期：** `pubmed_adapter.py` 的 efetch 解析
-   未取 `PubDate`，本次池中 PubMed / Europe PMC 的 PubMed 侧条目
-   `published` 为空，日报按日期排序时只能排后。建议后续补 PubDate 解析。
-2. **RSS 适配器不填期刊名：** RSS/Atom 条目只有 feed URL，没有期刊名
-   字段；本次日报中 JNE / Nature 主题 RSS 条目的 journal 为空，
-   是用来源名代替的。建议后续从 feed 的 channel title 补期刊名。
-3. **Europe PMC search RSS 未验证：** 本次只验证了 REST API；search RSS
-   在云端曾被 403 拦截，本次未重测，不作结论。
-4. **iOS 未编译、未真机验证：** 与此前状态相同，本次未做。
-5. **后端持续更新 + 推送未验证：** docker 未跑、日报取数未接线、APNs
-   为占位，与此前状态相同，本次未做。
+以下 1–7 项在本次修复中已处理（详见 §8）；第 8–9 项因环境限制未修，如实记录。
+
+1. **PubMed 适配器不填发表日期 → 已修：** `pubmed_adapter.py` 现解析
+   `JournalIssue/PubDate`（优先）、`History` 的 epub 日期、`ArticleDate`
+   （回退），缺月/日时补 1 日并在 `extra["date_precision"]` 标注
+   day/month/year。回归测试 6 个（`Backend/tests/test_pubmed_date.py`）；
+   真实复测 PubMed 3 条均带日期且精度为 day。
+2. **RSS 适配器不填期刊名 → 已修：** `rss/parser.py` 现从条目自带的
+   `<source>` 取期刊（记为 `journal_source=item_source`），否则用
+   feed/channel 标题补（记为 `journal_source=feed_title`，并始终记录
+   `extra["feed_title"]`，以免把聚合 feed 的标题误当成单篇文章的期刊）。
+   JNE RSS 实测：条目自带 `<source>`，journal 为 Journal of Neural
+   Engineering。回归测试 4 个（`Backend/tests/test_rss_journal.py`）。
+   例外：arXiv 的 Atom feed 标题是查询串（`ArXiv Query: search_query=...`），
+   不是期刊，`ArxivAdapter` 改为统一标 `journal="arXiv"`、
+   `journal_source="preprint_server"`（有回归测试）。
+3. **arXiv API 间歇断连 → 已修：** `arxiv_adapter.py` 新增
+   `_get_with_retry`：RemoteDisconnected / 超时 / URLError / 429 / 503
+   重试最多 3 次，指数退避 2s、4s、8s（Retry-After 优先）；`fetch`、
+   `fetch_rss`、`health_check` 共用同一逻辑，单次断连不再判源失效。
+   回归测试 4 个（`Backend/tests/test_arxiv_retry.py`，含断连 2 次后成功、
+   持续断连 4 次后抛错）。注意：退避是秒级，只能覆盖短暂抖动；验证中
+   出现过约 30 分钟后才成功的长断连，生产调度仍需更长的退避/下一轮重跑。
+4. **bioRxiv 入库前未按主题过滤 → 已修：** 新增通用函数
+   `ingestion/topic_filter.py`（`filter_items_by_keywords` /
+   `matches_keywords`；关键词为空时不过滤；短缩写词按词边界匹配），
+   `BioRxivAdapter.fetch(keywords=...)` 与 `poll_sources(keywords=...)`
+   在入库前过滤。验证中的两条误报（多组学生存预测、肿瘤迁移）用该
+   规则复测均被滤掉（标题+摘要里没有任何 EEG/BCI 强词）。回归测试
+   5 个（`test_topic_filter.py` 3 个 + `test_biorxiv_filter.py` 2 个）。
+5. **Nature Neuroscience nneuro.rss 404 → 已处理：** 2026-11-30 复测为
+   303 跳转到登录页、跟随后最终 404，标记为 DEPRECATED，不再作为
+   默认项；替代地址 `nature.com/subjects/neuroscience.rss`（30 项，ok）
+   与 `nature.com/neuro.rss`（8 项，ok，iOS 测试用的就是它）均已复测可用。
+   旧地址只在本文档里作为失效记录保留。
+6. **Europe PMC search RSS → 已重测：** `europepmc.org/searchrss?query=...&mode=rss`
+   2026-11-30 复测为 HTTP 403，Cloudflare “Just a moment...” 挑战页；
+   端点存在，但本机云端 IP 被拦。REST API 仍是支持的路径。新增
+   `europepmc_client.search_rss_url(query)`（纯地址构造，无网络调用，
+   有单元测试），文档与模块注释已写明 403 不代表源已死。
+7. **Feed Health 对 API 端点误判 → 已修：** `rss/health.py` 的
+   `check_feed` 遇到 JSON 响应（或 JSON Content-Type）时返回
+   `status="not_applicable"`（附“用 adapter health_check”的说明），
+   不再报 `not_xml` / `stale` / `empty`；同时对瞬时网络错误加重试
+   （1s、2s 退避，404/403 不重试）。新增 `check_source_health(source_type, source_id)`
+   分发器：RSS/Atom 走 `check_feed`，API 源走各适配器的 `health_check`；
+   `scheduler/tasks.py` 新增同名 Celery 任务。回归测试 6 个
+   （`Backend/tests/test_feed_health_api.py`）。实测：Europe PMC REST
+   的 JSON 端点 `check_feed` 现报 `not_applicable`，分发器走 adapter
+   判 ok；Nature 主题 RSS 分发器判 ok（30 项）。
+8. **iOS 未编译、未真机验证：** 未修。本机是 Linux 云端，无 Xcode，
+   也无 iPhone；与此前状态相同。
+9. **后端持续更新 + 推送未验证：** 未修。本机无 docker（`docker` 命令
+   不存在，已核实），`docker compose up` 跑不起来；日报取数未接线、
+   APNs 为占位，与此前状态相同。需在有 docker 的机器 / Mac 上补做。
 
 ## 7. 结论
 
@@ -281,9 +328,32 @@ JSON API 不在它的判定范围内。API 的健康应以 adapter `health_check
   精确匹配去重 8 条）、分类与 12 篇日报可生成，前 3 篇可基于摘要深讲。
 - **可用源（本次实测）：** PubMed、Europe PMC、arXiv API、bioRxiv API、
   JNE RSS、Nature 主刊 RSS、Nature Neuroscience 主题 RSS。
-- **不可用/需替代：** Nature Neuroscience `nneuro.rss`（404，改用主题 RSS）、
-  arXiv RSS（空，改用 API）、arXiv API（间歇断连，需重试退避）。
+- **不可用/需替代：** Nature Neuroscience `nneuro.rss`（已失效，改用主题 RSS
+  或 `neuro.rss`）、arXiv RSS（空，改用 API）、arXiv API（间歇断连，
+  已加重试退避）、Europe PMC search RSS（本机云端 IP 被 403 拦，改用 REST API）。
 - **修复已推：** EmailWorker 回退 + Atom 链接修复，测试 56 通过。
   扩到全学科时，同一套流程（公开源拉取 → 去重 → 通用簇分类 → 日报）
   不需改架构，只需换检索词与主题 RSS；bioRxiv 类全量接口需先按主题
   过滤再入库。
+
+## 8. 2026-11-30 修复汇总（§6 的 1–7 项）
+
+- 改动文件：`Backend/adapters/pubmed/pubmed_adapter.py`、
+  `Backend/adapters/rss/parser.py`、`Backend/adapters/rss/health.py`、
+  `Backend/adapters/base.py`、`Backend/adapters/arxiv/arxiv_adapter.py`、
+  `Backend/adapters/biorxiv_medrxiv/biorxiv_adapter.py`、
+  `Backend/adapters/europepmc/europepmc_client.py`、
+  `Backend/ingestion/scheduler.py`、`Backend/scheduler/tasks.py`，
+  新增 `Backend/ingestion/topic_filter.py`，新增回归测试 5 个文件共 25 个
+  测试（`test_pubmed_date.py` 6、`test_rss_journal.py` 4、
+  `test_arxiv_retry.py` 4、`test_topic_filter.py` 3、
+  `test_biorxiv_filter.py` 2、`test_feed_health_api.py` 6）。
+- 测试结果：Backend 54 通过、EmailWorker 27 通过，**合计 81 通过、0 失败**
+  （本机需 `PYTHONPATH=$HOME/.local/lib/python3.12/site-packages python3 -m pytest`
+  跑，因 pytest/bs4 是 pip `--user` 装到用户目录的，不在系统 Python 路径里）。
+- 真实复测（2026-11-30）：PubMed 3 条日期齐全（day 精度）；JNE RSS 2 条
+  journal 为 Journal of Neural Engineering；arXiv 实时拉取 1 条 ID/URL/
+  journal 正常；Europe PMC JSON 端点 `check_feed` 报 `not_applicable`，
+  分发器判 ok；Nature 主题 RSS 分发器判 ok（30 项）。
+- 仍未修（环境限制）：iOS 编译/真机、docker compose、APNs 推送、日报取数
+  接线——见 §6 第 8–9 项。

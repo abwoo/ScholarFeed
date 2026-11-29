@@ -1,7 +1,11 @@
 """Europe PMC REST API (www.ebi.ac.uk/europepmc/webservices/rest). No key required.
 Also the fallback full-text source (PMC) when a paywall blocks the publisher PDF.
 NOTE: some cloud IPs have been seen 403-blocked on Europe PMC search RSS;
-the REST search API is the supported path here; health_check reports the real status."""
+the REST search API is the supported path here; health_check reports the real status.
+Search RSS (https://europepmc.org/searchrss?query=<query>&mode=rss) was retested
+2026-11-30 from this cloud IP: HTTP 403, Cloudflare "Just a moment..." challenge
+page — the endpoint exists but is not reachable from here. Do not treat that
+403 as the source being dead; use the REST API instead."""
 from __future__ import annotations
 
 import datetime as dt
@@ -13,6 +17,18 @@ from adapters.base import HealthResult, RawItem
 from adapters.registry import register
 
 BASE = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
+SEARCH_RSS_BASE = "https://europepmc.org/searchrss"
+
+
+def search_rss_url(query: str) -> str:
+    """Build a Europe PMC search-RSS URL for a query.
+
+    Pure URL construction (no network): the endpoint is Cloudflare-blocked
+    from some cloud IPs (see module docstring), so callers must check it
+    with check_feed and treat HTTP 403 as "blocked from here", not "dead".
+    """
+    qs = urllib.parse.urlencode({"query": query, "mode": "rss"})
+    return f"{SEARCH_RSS_BASE}?{qs}"
 
 
 def _get_json(url: str) -> dict:
