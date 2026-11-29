@@ -72,8 +72,19 @@ def _get_json(url: str, mailto: str = "") -> dict:
     raise last_exc  # type: ignore[misc]
 
 
+def _clean_abstract(text: str | None) -> str | None:
+    """Crossref abstracts often arrive wrapped in JATS tags (<jats:p>...)."""
+    if not text:
+        return None
+    import re as _re
+    cleaned = _re.sub(r"<[^>]+>", " ", text)
+    cleaned = " ".join(cleaned.split())
+    return cleaned or None
+
+
 def works_to_raw(message: dict) -> list[RawItem]:
     items = []
+    now_year = dt.datetime.now(dt.timezone.utc).year
     for w in message.get("items", []):
         title = " ".join(w.get("title", [])).strip()
         authors = []
@@ -86,7 +97,13 @@ def works_to_raw(message: dict) -> list[RawItem]:
             if len(parts) >= 3:
                 pub = dt.datetime(parts[0], parts[1], parts[2], tzinfo=dt.timezone.utc)
                 break
-        items.append(RawItem(title=title, abstract=w.get("abstract"),
+        # Date sanity: Crossref's free-text query can return records with
+        # implausible dates (real case 2026-11-30: years 2065/2121 on a
+        # "from-pub-date:2026-11-29" query). Drop those instead of letting
+        # a 2121 "recent" paper top a digest.
+        if pub and (pub.year > now_year + 1 or pub.year < 1900):
+            continue
+        items.append(RawItem(title=title, abstract=_clean_abstract(w.get("abstract")),
                              authors=authors, journal=journal, doi=w.get("DOI"),
                              url=w.get("URL"), published=pub,
                              identifiers={"crossref_type": w.get("type", "")}))

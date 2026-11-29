@@ -1,4 +1,19 @@
-from adapters.crossref.crossref_client import MAX_QUERIES_PER_RUN, RateLimiter, backoff_delay
+from adapters.crossref.crossref_client import MAX_QUERIES_PER_RUN, RateLimiter, backoff_delay, works_to_raw
+
+
+def test_works_to_raw_drops_implausible_future_year():
+    # Real case, 2026-11-30: a "from-pub-date:2026-11-29" query returned
+    # records dated 2065/2121. Those must not reach a digest.
+    msg = {"items": [
+        {"title": ["Future paper"], "DOI": "10.1000/future",
+         "published-online": {"date-parts": [[2121, 10, 1]]}},
+        {"title": ["Real paper"], "DOI": "10.1000/real",
+         "published-online": {"date-parts": [[2026, 11, 25]]},
+         "abstract": "<jats:p>Some abstract.</jats:p>"},
+    ]}
+    out = works_to_raw(msg)
+    assert [i.doi for i in out] == ["10.1000/real"]
+    assert out[0].abstract == "Some abstract."
 
 
 def test_backoff_is_exponential():

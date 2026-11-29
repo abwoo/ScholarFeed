@@ -44,11 +44,23 @@ def is_duplicate(candidate: dict, existing: dict,
     for key in ("doi", "pmid", "arxiv_id"):
         if candidate.get(key) and candidate.get(key) == existing.get(key):
             return True, f"exact {key} match"
+    # Distinct persistent identifiers prove distinct papers: two records that
+    # both carry a DOI (or PMID / arXiv ID) and disagree on it must never be
+    # merged, however similar the titles look. (Real case, 2026-11-30 AI for
+    # Science validation: two Nature Machine Intelligence protein papers,
+    # DOIs .../s42256-026-01330-9 vs .../s42256-026-01329-2, different authors,
+    # were collapsed by title similarity 88 + same year alone.)
+    for key in ("doi", "pmid", "arxiv_id"):
+        if candidate.get(key) and existing.get(key) and candidate[key] != existing[key]:
+            return False, ""
     sim = title_similarity(candidate.get("title", ""), existing.get("title", ""))
     same_year = (candidate.get("published_date") and existing.get("published_date")
                  and candidate["published_date"].year == existing["published_date"].year)
     overlap = author_overlap(candidate.get("authors", []), existing.get("authors", []))
-    if sim >= title_threshold and (same_year or overlap >= 0.5):
+    # Title similarity alone + same year is not enough: same-year papers on
+    # the same topic routinely share most title words. Require author overlap,
+    # unless the titles are near-identical (>= 95) in the same year.
+    if sim >= title_threshold and ((same_year and overlap >= 0.5) or (same_year and sim >= 95)):
         return True, f"title similarity {sim:.0f} + year/author match"
     return False, ""
 
