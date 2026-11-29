@@ -72,7 +72,7 @@ EmailWorker/
 - `source_type` 取值：`scholar_alert`、`pubmed_alert`、`scopus_alert`、
   `wos_alert`、`cnki_alert`、`springer_nature_toc`、`elsevier_toc`、
   `wiley_toc`、`ieee_alert`、`generic`、`manual_import`。
-- 去重：以 DOI 为主（见 `monitor-plan.md`），无 DOI 时用
+- 去重：以 DOI 为主，无 DOI 时用
   `title + first author`；`models.dedupe_drafts()` 已实现。
 - `status: "partial"` 表示某解析器抛错、已降级走 generic 兜底；
   `errors` 列出原因；无法识别的邮件永远保留原文（generic 解析器），不丢信。
@@ -90,7 +90,7 @@ CSV/JSON 列名即 PaperDraft 字段名；无 DOI 的行保持 `doi=""`。
 
 ```python
 from EmailWorker.corrections import new_correction, append_correction
-rec = new_correction(draft, {"title": "完整标题"}, corrected_by="pamuk",
+rec = new_correction(draft, {"title": "完整标题"}, corrected_by="user",
                      reason="解析器截断了标题")
 append_correction("corrections.jsonl", rec)   # JSONL，可审计、可回放
 ```

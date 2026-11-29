@@ -28,10 +28,9 @@ curl http://localhost:8000/api/v1/health # 同上（/api/v1 前缀）
 3. 种子导入（需 Postgres 就绪后，不带 `--dry-run`）：
    ```bash
    cd Backend
-   python seeds/seed_from_opml.py --opml ../../literature-subscriptions/feedflow-audit/FeedFlow_Usable_v2.opml
-   python seeds/seed_journals_keywords.py
+   python seeds/seed_demo.py --write
    ```
-   dry-run 已验证的计数：OPML 367 条（6 分类）、期刊 280、关键词 520；入库后核对 `subscription_sources` 行数是否为 367。
+   演示种子只含 5 条公开源；入库后核对 `subscription_sources` 行数为 5。
 4. 首次跑通后，在 `ACCEPTANCE.md` 里把相应项的状态从“未通过”改为实测结果，不要只改本文件。
 
 ## 3. 配置项（`.env`，全部来自 `.env.example`）

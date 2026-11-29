@@ -79,7 +79,7 @@ struct Journal: Identifiable, Codable, Hashable, Sendable {
     var name: String            // e.g. "Nature Neuroscience"
     var publisher: String?
     var rssURL: URL?
-    var tier: JournalTier       // Tier 1 daily / Tier 2 alternate days / Tier 3 keyword-only
+    var tier: JournalTier       // Priority tier: 1 daily / 2 alternate days / 3 keyword-only
     var isSubscribed: Bool
 }
 
@@ -99,7 +99,7 @@ enum JournalTier: Int, Codable, CaseIterable, Sendable {
 
 /// One subscribed source: a journal TOC feed, a keyword alert, a DOI/author
 /// tracker, a PubMed query, or a preprint search. Mirrors the OPML categories
-/// in literature-subscriptions (01 Core top journals … 06 Preprints).
+/// in the user's own collections (created by the user or imported from their OPML).
 struct Subscription: Identifiable, Codable, Hashable, Sendable {
     var id: UUID
     var title: String
@@ -183,7 +183,7 @@ struct Collection: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
-// MARK: - Keyword clusters (520 keywords in 8 clusters)
+// MARK: - Keyword clusters (user-defined)
 
 struct KeywordCluster: Identifiable, Codable, Hashable, Sendable {
     var id: Int

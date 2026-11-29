@@ -7,7 +7,7 @@ and publication date, sometimes with an abstract excerpt.
 
 PMID is taken from the article URL; DOI is taken from the mail text only
 when present (never invented). Uses the public NCBI E-utilities pattern
-from monitor-plan.md only as a data source reference -- this parser
+only as a data source reference -- this parser
 itself only reads the email.
 """
 from __future__ import annotations

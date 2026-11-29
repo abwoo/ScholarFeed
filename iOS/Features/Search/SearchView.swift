@@ -84,7 +84,7 @@ struct SearchView: View {
     }
 }
 
-/// One keyword cluster (8 clusters, 520 keywords in total). Tapping a
+/// One keyword cluster (user-defined). Tapping a
 /// keyword runs it as a search over the local corpus.
 private struct KeywordClusterView: View {
     @Environment(AppState.self) private var appState
@@ -100,7 +100,7 @@ private struct KeywordClusterView: View {
                 }
             }
             Section {
-                Text("完整关键词清单（520 个）由后端同步，见 literature-subscriptions/keywords.txt。")
+                Text("关键词由用户自行添加，或由后端同步。")
                     .foregroundStyle(.secondary)
             }
         }

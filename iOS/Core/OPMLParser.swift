@@ -1,8 +1,6 @@
 import Foundation
 
-/// Minimal OPML 2.0 parser for the FeedFlow export
-/// (literature-subscriptions/feedflow-audit/FeedFlow_Usable_v2.opml:
-/// 367 feeds in 6 category outlines).
+/// Minimal OPML 2.0 parser for the user's own OPML files.
 ///
 /// Parses `<outline text="…" xmlUrl="…" htmlUrl="…" type="rss"/>` nested
 /// under category outlines. Unknown attributes are ignored; a missing

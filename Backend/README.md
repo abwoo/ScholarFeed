@@ -20,8 +20,8 @@ docker compose up --build
 cd Backend
 python3 -m py_compile $(find . -name '*.py')   # 全部 py 文件编译检查
 PYTHONPATH=$HOME/.local/lib/python3.12/site-packages python3 -m pytest tests/ -v
-python3 seeds/seed_from_opml.py --opml ../../literature-subscriptions/feedflow-audit/FeedFlow_Usable_v2.opml --dry-run
-python3 seeds/seed_journals_keywords.py --dry-run
+python3 seeds/seed_demo.py
+# 打印 5 条公开演示源；加 --write 才写库
 ```
 
 ## 目录
@@ -31,9 +31,9 @@ python3 seeds/seed_journals_keywords.py --dry-run
 - `ingestion/` 轮询调度与去重前处理；`normalization/` RawItem -> Paper；`deduplication/` DOI/PMID/arXiv ID 精确 + 标题相似度
 - `enrichment/` Crossref/OpenAlex 补全；`search/` Postgres FTS + pgvector；`intelligence/` 相关度/分类/日报/AI 摘要模板
 - `scheduler/` Celery 任务（每天 08:30 Asia/Shanghai 生成日报）；`notifications/` APNs 占位
-- `seeds/` 从 journals.txt / keywords.txt / FeedFlow OPML 导入（真实解析计数，不硬编码）
+- `seeds/` 演示导入 `seed_demo.py`（5 条公开源，默认 dry-run，不预置订阅）
 
-## 关键规则（来自 monitor-plan.md）
+## 关键规则
 
 - Crossref 每期最多 6–8 查询、间隔 2–3 秒、遇 429 指数退避后改用 PubMed / Europe PMC 补，不硬重试。
 - OpenAlex 共享额度不稳，不作主源。Scopus / WoS 需机构授权，未验证。CNKI 无公开接口，不写假接口。

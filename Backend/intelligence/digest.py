@@ -1,6 +1,6 @@
 """Daily digest generation: 8-12 papers by relevance, top 3 get full deep-dives.
 
-Deep-dive contract (monitor-plan.md): research question + logic chain, methods deep-dive,
+Deep-dive contract: research question + logic chain, methods deep-dive,
 open resources (only what the paper actually provides — else '未提供', never invent a
 link), borrowable points + limitations. Honest line when no Tier-1 blockbuster exists.
 """

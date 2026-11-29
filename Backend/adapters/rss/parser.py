@@ -1,7 +1,7 @@
 """RSS 1.0 / RSS 2.0 / Atom / JSON Feed parsing.
 
 Uses feedparser when available, stdlib ElementTree as fallback, so parsing is testable
-without network. Reuses the audit logic from check_feedflow.py: root-kind detection,
+without network. Uses root-kind detection,
 entry counting, latest-date extraction, Atom 'error' responses treated as API_ERROR.
 """
 from __future__ import annotations
@@ -116,7 +116,7 @@ def _parse_json_feed(text: str) -> tuple[str, list[RawItem]]:
 
 
 def feed_status(items: list[RawItem]) -> str:
-    """OK / OK_UNDATED / EMPTY / STALE_REVIEW — same thresholds as check_feedflow.py."""
+    """OK / OK_UNDATED / EMPTY / STALE_REVIEW — thresholds defined in feed_status."""
     if not items:
         return "EMPTY"
     dates = [i.published for i in items if i.published]

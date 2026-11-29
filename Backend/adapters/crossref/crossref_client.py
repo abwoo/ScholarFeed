@@ -1,6 +1,6 @@
 """Crossref REST API (api.crossref.org). No key; polite pool via `mailto`.
 
-RATE-LIMIT LESSON (monitor-plan.md, 2026-11-29 trial): consecutive queries 429 from
+RATE-LIMIT LESSON: consecutive queries 429 from
 the 2nd query on. Rules enforced here: max 6-8 queries per digest run, 2-3 s between
 queries, exponential backoff on 429 (Retry-After honoured), then fall back to
 PubMed / Europe PMC instead of hard retrying.

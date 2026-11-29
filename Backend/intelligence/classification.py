@@ -1,23 +1,25 @@
-"""Paper classification into the 8 keyword clusters + journal tiers.
+"""Paper classification into generic keyword clusters + journal tiers.
 
-Clusters (from monitor-plan.md): eeg_bci, agentic_ai, brain_models, signal_methods,
-wearable_hardware, clinical_sleep, quantum_sensing, japan_riken.
+The built-in clusters below are generic topic groups shipped as defaults;
+users define their own keyword clusters in the app, which take precedence.
+No personal subscription list is embedded here.
 """
 from __future__ import annotations
 
-CLUSTERS = ["eeg_bci", "agentic_ai", "brain_models", "signal_methods",
-            "wearable_hardware", "clinical_sleep", "quantum_sensing", "japan_riken"]
+CLUSTERS = ["neuroscience", "artificial_intelligence", "signal_methods",
+            "clinical", "hardware"]
 
 CLUSTER_KEYWORDS: dict[str, list[str]] = {
-    "eeg_bci": ["eeg", "bci", "brain-computer", "motor imagery", "erp", "microstate"],
-    "agentic_ai": ["agentic ai", "ai scientist", "autonomous research", "ai agent"],
-    "brain_models": ["foundation model", "neural decoding", "digital twin", "brain model"],
+    "neuroscience": ["eeg", "bci", "brain-computer", "motor imagery", "erp",
+                     "microstate", "neural", "cognitive", "brain"],
+    "artificial_intelligence": ["agentic ai", "ai scientist", "autonomous research",
+                                "ai agent", "foundation model", "machine learning",
+                                "neural network"],
     "signal_methods": ["artifact removal", "source localization", "transfer learning",
-                       "cross-subject"],
-    "wearable_hardware": ["dry electrode", "ear-eeg", "wearable eeg", "flexible sensor"],
-    "clinical_sleep": ["epilepsy", "sleep stage", "cognitive decline", "neurorehabilitation"],
-    "quantum_sensing": ["nv center", "quantum sensing", "opm-meg", "quantum neuroscience"],
-    "japan_riken": ["riken", "japan"],
+                       "cross-subject", "signal processing"],
+    "clinical": ["epilepsy", "sleep stage", "cognitive decline",
+                 "neurorehabilitation", "clinical"],
+    "hardware": ["dry electrode", "wearable", "flexible sensor", "sensor"],
 }
 
 

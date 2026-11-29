@@ -1,6 +1,6 @@
 # ScholarFeed 架构
 
-> 版本：0.1.0（联调收尾 2026-11-30）。定位：Academic Feed Reader —— Reeder 的阅读体验 + Feedly 的订阅能力 + Google Scholar 的学术追踪。用户 pamuk，研究方向 EEG / BCI / 神经科学 / 认知科学 / AI；订阅基线：280 种期刊、520 个关键词（8 簇）、FeedFlow OPML v2 367 条（6 分类）。
+> 版本：0.1.0（联调收尾 2026-11-30）。定位：Academic Feed Reader —— Reeder 的阅读体验 + Feedly 的订阅能力 + Google Scholar 的学术追踪。通用产品：出厂不预置任何订阅，用户自行添加。
 
 ## 1. 总览
 
@@ -33,7 +33,7 @@
 | 路径 | 内容 |
 |---|---|
 | `iOS/` | XcodeGen 工程（`project.yml`），Swift 6，iOS 26+，零第三方依赖；SwiftData 持久化；App + Widget + Share Extension + 单元测试 |
-| `Backend/` | FastAPI 服务：`api/`（入口与路由）、`adapters/`（各来源适配器）、`ingestion/`（轮询）、`normalization/`、`deduplication/`、`enrichment/`、`search/`、`intelligence/`（相关度/分类/日报）、`scheduler/`（Celery）、`notifications/`（APNs 占位）、`seeds/`（OPML/期刊/关键词导入）、`tests/` |
+| `Backend/` | FastAPI 服务：`api/`（入口与路由）、`adapters/`（各来源适配器）、`ingestion/`（轮询）、`normalization/`、`deduplication/`、`enrichment/`、`search/`、`intelligence/`（相关度/分类/日报）、`scheduler/`（Celery）、`notifications/`（APNs 占位）、`seeds/`（演示导入，默认 dry-run，不预置订阅）、`tests/` |
 | `EmailWorker/` | 邮件入站处理：`mime.py`、`router.py`、`parsers/`（10 个解析器）、`worker.py`、`cloudflare_worker.js`、`forwarder.py`、`manual_import.py`、`corrections.py`、`samples/`（11 封自造样本）、`tests/` |
 | `Infrastructure/` | `init.sql`（Postgres 初始化：pgvector、表、FTS trigger）、`.env.example`（仅占位）、`README.md`（部署说明） |
 | `docker-compose.yml` | postgres + redis + api + worker 四服务 |
@@ -49,7 +49,7 @@
 - `PaperIdentifier`：DOI / PMID / PMCID / arXiv / OpenAlex 多标识（`scheme + value` 唯一）
 - `PaperSource`：每条发现路径一条记录（RSS 源、API、邮件）
 - `Subscription` / `SubscriptionSource`：订阅与其来源（RSS URL、期刊、关键词、作者；`subscription_id + source_type + source_id` 唯一）
-- `Journal`（tier 1 每日 / 2 隔日 / 3 仅关键词命中）、`ResearchInterest`（关键词 + 簇 + 权重）
+- `Journal`（优先级 tier：1 每日 / 2 隔日 / 3 仅关键词命中）、`ResearchInterest`（关键词 + 簇 + 权重）
 - `FeedItem`（归一化前的原始条目）、`EmailMessage`（仅元数据，解析在 EmailWorker）、`IngestionEvent`、`SyncState`（游标，如 `crossref:last_cursor`）、`FeedHealth`
 - `ReadingState`（已读/星标/进度）、`Bookmark`、`Annotation`、`PDFAsset`（仅开放获取来源，**绝不绕付费墙**）
 - `Digest`：`date`、`title`、`body_markdown`、`paper_ids`（JSON）、`top_n`（默认 3，前 3 篇完整深讲）
@@ -60,7 +60,7 @@
 2. **归一化**：`normalization/normalize.py` 把各源 RawItem 转为统一 Paper 字段；`ingestion/dedup_preprocess.py` 做入库前去重。
 3. **去重**：`deduplication/dedup.py` —— DOI / PMID / arXiv ID 精确去重 + 标题相似度（rapidfuzz）；跨来源同一工作以 `PaperVersion` 关联。
 4. **富化**：`enrichment/enrich.py` 用 Crossref / OpenAlex 补全元数据。
-5. **评分与日报**：`intelligence/relevance.py`（关键词簇加权相关度）、`classification.py`、`digest.py`（每天 08:30 Asia/Shanghai，`scheduler/tasks.py:generate_daily_digest`；周一窗口 72 小时、其余 24 小时）。**注意：日报取数尚未接线**（见 `Documentation/known-limitations.md`），目前任务返回空论文列表的日报结构。
+5. **评分与日报**：`intelligence/relevance.py`（关键词簇加权相关度）、`classification.py`、`digest.py`（默认每天 08:30，`scheduler/tasks.py:generate_daily_digest`；周一窗口 72 小时、其余 24 小时）。**注意：日报取数尚未接线**（见 `Documentation/known-limitations.md`），目前任务返回空论文列表的日报结构。
 6. **检索**：`search/search.py` —— Postgres FTS + pgvector 语义检索（无 embedding 时回落 FTS）。
 7. **推送**：`notifications/apns.py` 目前是占位，调用即抛 `APNsNotConfigured`；需 Apple 开发者账号的 .p8 密钥后才实现。
 
@@ -68,8 +68,8 @@
 
 | 任务 | 节奏 | 说明 |
 |---|---|---|
-| `generate_daily_digest` | 每天 08:30 | 日报；周一补周末 72 小时 |
-| `poll_tier1` | 每小时 | Tier 1 期刊前 8 名走 Crossref；**Crossref 每期预算 6–8 查询、间隔 2–3 秒，遇 429 指数退避后改 PubMed / Europe PMC** |
+| `generate_daily_digest` | 每天 08:30（默认） | 日报；周一补周末 72 小时 |
+| `poll_tier1` | 每小时 | 顶级期刊前 8 名走 Crossref；**Crossref 每期预算 6–8 查询、间隔 2–3 秒，遇 429 指数退避后改 PubMed / Europe PMC** |
 | `poll_tier2` | （按需触发） | PubMed + Europe PMC 查询 |
 | `check_feed_health` | 按需 | 对单个 URL 做健康检查（见 `adapters/rss/health.py`） |
 

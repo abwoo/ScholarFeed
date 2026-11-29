@@ -3,8 +3,8 @@ import UniformTypeIdentifiers
 
 /// Feeds: subscriptions grouped by Collection, filterable by source type,
 /// with OPML import/export, health status, drag-to-reorder, pause and
-/// per-feed update frequency. The six default collections mirror the OPML
-/// categories (01 Core top journals … 06 Preprints).
+/// per-feed update frequency. Collections are created by the user or
+/// imported from their own OPML file; the app ships with no subscriptions.
 struct FeedsView: View {
     @Environment(AppState.self) private var appState
     @State private var selectedType: SourceType? = nil

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Deduplication rules (same as the literature-monitor plan):
+/// Deduplication rules:
 /// DOI is the primary key; fall back to arXiv ID, then PMID, then a
 /// normalised title. Two papers with the same key are the same paper.
 enum Deduplication {

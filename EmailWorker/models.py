@@ -3,7 +3,7 @@
 PaperDraft is the single unified output of every parser in parsers/.
 Backend consumes it as JSON (see EmailWorker/README.md for the contract).
 
-Dedup rule (from literature-subscriptions/monitor-plan.md): DOI is the
+Dedup rule: DOI is the
 primary dedup key. When a DOI is absent, fall back to a normalized
 (title + first author) key. Never invent a DOI to fill the field.
 """

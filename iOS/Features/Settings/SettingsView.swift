@@ -48,7 +48,7 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
                 Section("订阅来源") {
-                    Text("280 种期刊、520 个关键词（8 簇）由后端同步；OPML 导入/导出在 Feeds 页。")
+                    Text("订阅由用户自行添加；OPML 导入/导出在 Feeds 页。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

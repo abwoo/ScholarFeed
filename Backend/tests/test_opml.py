@@ -1,5 +1,3 @@
-import pathlib
-
 from adapters.rss.opml import export_opml, parse_opml
 
 SMALL = """<?xml version="1.0"?><opml version="2.0"><head><title>t</title></head><body>
@@ -8,7 +6,14 @@ SMALL = """<?xml version="1.0"?><opml version="2.0"><head><title>t</title></head
 <outline text="AI" title="AI"><outline type="rss" text="B" xmlUrl="https://b.example/rss" htmlUrl=""/></outline>
 </body></opml>"""
 
-V2 = pathlib.Path("/home/hatch/workspace/literature-subscriptions/feedflow-audit/FeedFlow_Usable_v2.opml")
+SIX_CATEGORIES = """<?xml version="1.0"?><opml version="2.0"><head><title>t</title></head><body>
+<outline text="Core Journals" title="Core Journals"><outline type="rss" text="A" xmlUrl="https://a.example/feed.xml" htmlUrl="https://a.example/"/></outline>
+<outline text="Preprints" title="Preprints"><outline type="rss" text="B" xmlUrl="https://b.example/rss" htmlUrl=""/></outline>
+<outline text="Databases" title="Databases"><outline type="rss" text="C" xmlUrl="https://c.example/rss" htmlUrl=""/></outline>
+<outline text="Conferences" title="Conferences"><outline type="rss" text="D" xmlUrl="https://d.example/rss" htmlUrl=""/></outline>
+<outline text="Methods" title="Methods"><outline type="rss" text="E" xmlUrl="https://e.example/rss" htmlUrl=""/></outline>
+<outline text="General" title="General"><outline type="rss" text="F" xmlUrl="https://f.example/rss" htmlUrl=""/></outline>
+</body></opml>"""
 
 
 def test_opml_small_counts():
@@ -25,10 +30,10 @@ def test_opml_roundtrip_export():
     assert r2["feeds"] == 3 and r2["unique_urls"] == 2
 
 
-def test_opml_real_v2_file_counts_are_real():
-    # Counts come from real parsing; only structural invariants are asserted (no hardcoded 367).
-    r = parse_opml(V2)
+def test_opml_six_category_fixture_counts():
+    # Generic fixture (no personal OPML file): counts come from real parsing.
+    r = parse_opml(SIX_CATEGORIES)
     assert r["categories"] == 6
-    assert r["feeds"] > 300
-    assert 0 < r["unique_urls"] <= r["feeds"]
+    assert r["feeds"] == 6
+    assert r["unique_urls"] == 6
     assert all(e["url"].startswith("http") for e in r["entries"])

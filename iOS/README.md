@@ -2,7 +2,7 @@
 
 Academic Feed Reader：Reeder 的阅读体验 + Feedly 的订阅能力 + Google Scholar 的学术追踪。不是简单 RSS 阅读器，也不是 Zotero。
 
-用户：中国用户 pamuk，研究方向 EEG / BCI / 神经科学 / 认知科学 / AI；订阅 280 种期刊、520 个关键词（8 簇）。
+通用产品：出厂空状态，不预置任何订阅；用户自行添加订阅。界面示例为跨学科通用示例（其中两篇 EEG/BCI 论文为首个验证切口的示例，见顶层 README §验证路线）。
 
 ## 打开与运行（Mac + Xcode 26）
 
@@ -43,7 +43,7 @@ iOS/
 ├── Core/
 │   ├── Models.swift             # Paper 等领域模型，与后端字段一一对齐
 │   ├── Deduplication.swift      # 去重：DOI > arXiv ID > PMID > 归一化标题
-│   ├── OPMLParser.swift         # OPML 2.0 解析/导出（FeedFlow 367 条结构）
+│   ├── OPMLParser.swift         # OPML 2.0 解析/导出（用户自己的 OPML 文件）
 │   ├── SearchEngine.swift       # 本地全文检索（标题 > 作者/期刊 > 关键词 > 摘要）
 │   └── SampleData.swift         # 已标注的示例数据（见下）
 ├── DesignSystem/
@@ -89,13 +89,13 @@ iOS/
 - AI 筛选默认关闭，可关闭，不悄悄删订阅论文；开启也只影响排序与标注。
 - AI 摘要永远标注依据：「基于摘要」vs「基于全文」；后端未接入时不显示任何摘要。
 - Google Scholar / Scopus 提醒：应用不伪装已订阅，只给配置向导与官方入口（scholar.google.com、scopus.com），需用户在官方页面登录开启邮件提醒；不代登、不存第三方账号密码。
-- 订阅源数据来自 `~/workspace/literature-subscriptions/`：280 种期刊、520 个关键词（8 簇）、FeedFlow_Usable_v2.opml（367 条，6 分类：01 核心顶刊 41、02 EEG 与脑机接口核心 30、03 神经科学与认知临床 29、04 AI 与智能体 102、05 信号硬件与方法 69、06 预印本与综合 96）。
+- 出厂为空状态：不预置任何订阅。订阅由用户自行添加，或导入自己的 OPML 文件；首次启动看到的只是已标注的示例数据。
 
 ## 验证状态（截至 2026-11-30，本机为 Linux，无 Xcode/Swift 工具链）
 
 - **未在本机编译验证**：本机无 `swiftc` / `xcodebuild`，未跑过编译或测试。代码按 Swift 6 / iOS 26 API 手工逐项核对（import、类型、API 签名），并在写 OPML 解析器时发现并修复了一个分类栈 bug（见 `Core/OPMLParser.swift` 中 `outlineStack` 的注释）。
 - 已做：文件结构与命名一致性检查、括号平衡检查、类型引用检查（见下）。
-- 首次在 Mac 上打开后必做：`xcodegen generate` → ⌘R 运行 → ⌘U 跑通 4 组测试 → 在真机/模拟器上走一遍 Today → Feeds（导入 FeedFlow_Usable_v2.opml）→ Reader（PDF、BibTeX）。
+- 首次在 Mac 上打开后必做：`xcodegen generate` → ⌘R 运行 → ⌘U 跑通 4 组测试 → 在真机/模拟器上走一遍 Today → Feeds（导入自己的 OPML 文件）→ Reader（PDF、BibTeX）。
 
 ## 遗留问题
 
@@ -106,4 +106,4 @@ iOS/
 5. **分享扩展交接未闭环**：扩展把 URL 写入 App Group 的 `pendingSharedURL`，主 App 尚未在启动时读取并路由到 AddFeed 识别（待补 10 行左右的启动逻辑）。
 6. **OPML 导入仅更新内存态 AppState**：导入后需接 SwiftData 持久化（`Store.upsertSubscriptions` 已提供，调用点待接）。
 7. **后端部分就绪（2026-11-30 联调 D）**：`/api/v1` 前缀、Paper 字符串 id、digest 结构化论文列表已对齐，`APIClient.fetchToday()` 已改走 `GET /api/v1/digests/today`；但 `refreshToday()` 是否拉取真实数据仍待在 Mac 上首次联调确认，且 search 未接库、subscriptions 形状未对齐、AI 摘要端点不存在（详见 README「后端对接」一节与顶层 `Documentation/api.md`）。
-8. Bundle ID 暂用 `com.abwoo.scholarfeed`（与用户现有 YinianApp 的 `com.abwoo.yinianapp` 同一前缀风格）；如需改，在 `project.yml` 的 `bundleIdPrefix` 一处改。
+8. Bundle ID 暂用 `com.abwoo.scholarfeed`；如需改，在 `project.yml` 的 `bundleIdPrefix` 一处改。

@@ -13,7 +13,7 @@ Record format (one JSON object per line):
   "parser": "generic",                  # parser that produced the draft
   "original_draft": { ... PaperDraft dict ... },
   "corrected_fields": {"title": "...", "doi": "..."},  # only changed fields
-  "corrected_by": "pamuk",              # who corrected it
+  "corrected_by": "user",               # who corrected it
   "reason": "Title was truncated by the parser",
   "status": "applied"                   # applied | pending | rejected
 }

@@ -1,6 +1,6 @@
 """RawItem -> Paper (dict form; models.Paper rows are built by the ingestion writer).
 
-Journal name: Crossref `container-title` wins over the feed's label (monitor-plan.md).
+Journal name: Crossref `container-title` wins over the feed's label.
 Dates are normalised to UTC datetimes; missing identifiers stay None (never invented).
 """
 from __future__ import annotations

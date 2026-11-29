@@ -1,4 +1,4 @@
-"""Feed health check — reuses check_feedflow.py logic: HTTP status, redirect, XML shape,
+"""Feed health check — HTTP status, redirect, XML shape,
 parse success rate. Network fetch is stdlib urllib (no extra deps)."""
 from __future__ import annotations
 

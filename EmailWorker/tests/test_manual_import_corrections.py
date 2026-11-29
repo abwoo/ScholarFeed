@@ -30,7 +30,7 @@ def test_manual_import_csv(tmp_path):
 
 def test_correction_roundtrip(tmp_path):
     draft = PaperDraft(title="截断的标题", source_type="generic")
-    rec = new_correction(draft, {"title": "完整标题"}, corrected_by="pamuk",
+    rec = new_correction(draft, {"title": "完整标题"}, corrected_by="user",
                          reason="parser truncated title")
     path = str(tmp_path / "corrections.jsonl")
     append_correction(path, rec)

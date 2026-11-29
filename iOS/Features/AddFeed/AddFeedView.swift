@@ -4,8 +4,8 @@ import SwiftUI
 /// the app tells you what it recognised before subscribing anything.
 ///
 /// Detection order: feed URL (RSS/Atom/JSON Feed) → DOI → journal name
-/// (matched against the Tier 1/2 list) → keyword (matched against the
-/// 8 clusters) → unknown, with a manual choice.
+/// (matched against the known-journal list) → keyword (matched against the
+/// user's keyword clusters) → unknown, with a manual choice.
 ///
 /// Third-party accounts (Google Scholar alerts, Scopus): the app NEVER
 /// pretends those are subscribed. It only shows a configuration wizard
@@ -135,9 +135,9 @@ enum FeedDetection: Equatable, Sendable {
     case keyword(String, String?)   // keyword, cluster name if known
     case unknown
 
-    /// Tier 1/2 journal names the app can recognise offline (from the
-    /// literature-monitor plan). The full 280-journal list is synced
-    /// by the backend; this is only the offline recognition set.
+    /// Well-known journal names the app can recognise offline.
+    /// This is only the offline recognition set; the user's own
+    /// journal list is synced by the backend.
     static let knownJournals: [String] = [
         "Nature", "Science", "Cell", "Neuron", "Nature Neuroscience",
         "Nature Biomedical Engineering", "Nature Machine Intelligence",

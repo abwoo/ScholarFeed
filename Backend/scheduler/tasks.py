@@ -1,6 +1,6 @@
 """Celery tasks: scheduled fetching + daily 08:30 Asia/Shanghai digest.
 
-Tier 1 (20 journals) polled daily/hourly; Tier 2 every other day (beat toggles by
+Top-tier journals polled daily/hourly; second-tier journals every other day (beat toggles by
 day-of-year parity); Tier 3 keyword-only. Crossref budget is shared per run.
 """
 from __future__ import annotations
@@ -19,12 +19,20 @@ def poll_tier1() -> dict:
     return poll_sources(specs)
 
 
+# Validation-vertical example queries (EEG/BCI — see README §验证路线).
+# These are dev/validation examples only, NOT pre-installed user subscriptions:
+# production polling reads the user's own subscriptions instead of any
+# built-in query. Pass explicit `queries` to poll anything else.
+VALIDATION_VERTICAL_QUERIES = [
+    {"source_type": "pubmed", "source_id": "EEG brain-computer interface"},
+    {"source_type": "europe_pmc", "source_id": "TITLE:EEG OR TITLE:BCI"},
+]
+
+
 @celery_app.task(name="scheduler.tasks.poll_tier2")
-def poll_tier2() -> dict:
+def poll_tier2(queries: list[dict] | None = None) -> dict:
     from ingestion.scheduler import poll_sources
-    specs = [{"source_type": "pubmed", "source_id": "EEG brain-computer interface"},
-             {"source_type": "europe_pmc", "source_id": "TITLE:EEG OR TITLE:BCI"}]
-    return poll_sources(specs)
+    return poll_sources(queries if queries is not None else VALIDATION_VERTICAL_QUERIES)
 
 
 @celery_app.task(name="scheduler.tasks.generate_daily_digest")

@@ -1,11 +1,15 @@
 # ScholarFeed 路线图
 
 > 路线图 01–07（按任务书）。状态截至 2026-11-30 联调收尾；每项状态见 `ACCEPTANCE.md`（14 项验收清单）。
+>
+> 通用原则：ScholarFeed 是通用产品，出厂空状态，不预置任何个人订阅。
+>
+> 验证路线：通用架构 + 空默认 + **EEG/BCI 首个验证切口（validation vertical）** + 之后扩全学科。先以 EEG/BCI 方向跑通订阅、去重、日报全流程（订阅 → 聚合 → 阅读 → 日报），验证通过后再把同一套流程推广到其他学科。切口只是验证用的测试集，不是产品默认值：不写成默认分类、默认订阅或默认示例；界面示例保持跨学科通用。
 
 ## 01 · 订阅与导入（核心已通，待真实入库）
 
 - [x] OPML 解析/导出：`Backend/adapters/rss/opml.py`（`parse_opml` / `export_opml`），API 端点 `POST /feeds/opml/import`、`GET /feeds/opml/export` 已通。
-- [x] 种子导入脚本（dry-run 真实计数）：v2 OPML 6 分类 367 条（01 核心顶刊 41、02 EEG 与脑机接口核心 30、03 神经科学与认知临床 29、04 AI 与智能体 102、05 信号硬件与方法 69、06 预印本与综合 96），去重后 367；期刊 280、关键词 520；Pending OPML 500 条仅解析未验证（5 分类：01 顶刊 1、02 EEG/BCI 112、03 神经临床 157、04 AI 26、05 信号硬件 204）。
+- [x] 演示种子脚本已通用化：`Backend/seeds/seed_demo.py`（5 条公开演示源，默认 dry-run，不预置任何个人订阅）。
 - [ ] 非 dry-run 入库：种子脚本写库路径尚未真实跑过（需 Postgres）。
 - [ ] OPML 导出接数据库：目前导出空订阅。
 
@@ -13,7 +17,7 @@
 
 - [x] RSS/Atom 解析：`adapters/rss/parser.py`，RSS/Atom/JSON Feed 识别。
 - [x] Feed Health 检查：`adapters/rss/health.py`（HTTP 状态、重定向、XML 形态、解析成功率、空/过期判定）；2026-11-30 抽测 10 条真实 URL：8 条 ok，2 条 empty（`rss.arxiv.org` 的 `physics.med-ph`、`q-bio.NC`，HTTP 200 但 0 项）。
-- [ ] 全量 367 条健康普查：未跑（抽测只覆盖 01–05 类，未覆盖 06 类）。
+- [ ] 全量健康普查：未跑（抽测只覆盖少量源）。首个验证切口为 EEG/BCI 方向的订阅源。
 - [ ] 健康结果持久化到 `FeedHealth` 表并在 `GET /health/feeds` 展示：端点仍为空占位。
 
 ## 03 · 邮件提醒入站

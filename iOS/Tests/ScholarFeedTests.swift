@@ -10,7 +10,7 @@ final class OPMLParserTests: XCTestCase {
     private let sampleOPML = """
     <?xml version="1.0" encoding="UTF-8"?>
     <opml version="2.0">
-      <head><title>FeedFlow test</title></head>
+      <head><title>OPML test</title></head>
       <body>
         <outline text="01 核心顶刊">
           <outline text="Nature Neuroscience" type="rss" xmlUrl="https://www.nature.com/neuro.rss" htmlUrl="https://www.nature.com/neuro"/>

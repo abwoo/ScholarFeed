@@ -3,8 +3,8 @@ from intelligence.classification import classify
 from intelligence.relevance import score_paper
 from normalization.normalize import normalize
 
-KWS = [{"keyword": "EEG decoding", "cluster": "eeg_bci", "weight": 1.0},
-       {"keyword": "sleep stage", "cluster": "clinical_sleep", "weight": 1.0}]
+KWS = [{"keyword": "EEG decoding", "cluster": "neuroscience", "weight": 1.0},
+       {"keyword": "sleep stage", "cluster": "clinical", "weight": 1.0}]
 
 
 def test_normalize_cleans_doi_and_authors():
@@ -22,5 +22,7 @@ def test_relevance_title_hit_beats_abstract_only():
 
 
 def test_classify_clusters():
-    assert "eeg_bci" in classify("EEG decoding for BCI", None)
+    # "EEG decoding" is a validation-vertical example (see README §验证路线),
+    # not a pre-installed subscription: it only exercises the classifier.
+    assert "neuroscience" in classify("EEG decoding for BCI", None)
     assert classify("Quantum dot lasers", None) == []

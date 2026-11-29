@@ -28,7 +28,7 @@ final class AppState {
     /// dropped. The toggle lives in Settings and is honoured by TodayView.
     var aiFilteringEnabled: Bool = false
 
-    /// Daily digest size, per the literature-monitor plan: 8-12 papers/day.
+    /// Daily digest size (default): 8-12 papers/day.
     var dailyDigestSize: Int = 10
 
     /// Show the sample-data banner. Sample data is only ever used when there

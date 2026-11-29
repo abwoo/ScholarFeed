@@ -1,6 +1,6 @@
 """OpenAlex API (api.openalex.org). No key for basic use.
 
-WARNING: shared-IP daily quota is unstable (monitor-plan.md) — DO NOT use as primary
+WARNING: shared-IP daily quota is unstable — DO NOT use as primary
 source. Use only for metadata enrichment (see enrichment/enrich.py) with graceful
 degradation when the quota is exhausted.
 """

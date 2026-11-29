@@ -1,6 +1,10 @@
 # 已知限制与未验证项
 
 > 截至 2026-11-30 联调收尾。本文件只列事实：凡写“未验证”的，都是联调 D 亲自确认过没有证据的；凡写“已验证”的，证据在 `ACCEPTANCE.md` 与各文档的验证记录里。
+>
+> 通用原则：ScholarFeed 是通用产品，出厂空状态，不预置任何个人订阅；个人订阅基线不在本仓库。
+>
+> 验证路线：以 EEG/BCI 为首个验证切口（validation vertical），验证通过后再扩到全学科。切口只是验证用的测试集，不是产品默认值。
 
 ## 1. 未验证（按风险排序）
 
@@ -10,7 +14,7 @@
 | 2 | iPhone 真机 | 全部核心功能未在真机验证 | 真机走查 Today → Feeds → Reader 全流程 |
 | 3 | `docker compose up` | 未跑；本机无 docker | 在有 docker 的机器上 `docker compose up --build`，确认四服务健康 |
 | 4 | FastAPI 真实启动 | 未跑 uvicorn 独立进程、未跑 Postgres 下的启动；只用 SQLite TestClient 验证过应用可启动、路由可通 | `docker compose up` 后 `curl localhost:8000/health` |
-| 5 | 种子非 dry-run 入库 | 只跑过 dry-run；写库路径未执行 | Postgres 就绪后不带 `--dry-run` 跑一次并核对行数 |
+| 5 | 演示种子非 dry-run 入库 | 只跑过 dry-run；写库路径未执行 | Postgres 就绪后 `seed_demo.py --write` 跑一次并核对行数为 5 |
 | 6 | 日报取数接线 | `scheduler/tasks.py:generate_daily_digest` 以空论文列表生成日报（结构正确、内容为空）；`Digest` 行不持久化 | 接 DB 取数 + 写 `Digest` 行 + 08:30 beat 实测 |
 | 7 | 搜索接库 | `GET /search` 的 `results` 恒为空 | 接 Postgres FTS / pgvector 查询 |
 | 8 | 真实网络调用（适配器） | 全部学术 API 适配器未跑过真实请求；唯一真实网络验证是 Feed Health 抽测（10 条 RSS，8 ok / 2 empty） | 逐个适配器跑真实查询并记录 |

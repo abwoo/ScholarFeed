@@ -1,4 +1,4 @@
-"""Relevance scoring against the user's 520 keywords / research interests.
+"""Relevance scoring against the user's keywords / research interests.
 
 Score = weighted keyword hits in title (x3) + abstract (x1), normalised to 0-1 by
 the strongest plausible hit count; cluster weights come from ResearchInterest rows.

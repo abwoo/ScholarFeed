@@ -1,6 +1,6 @@
 """Europe PMC REST API (www.ebi.ac.uk/europepmc/webservices/rest). No key required.
 Also the fallback full-text source (PMC) when a paywall blocks the publisher PDF.
-NOTE: cloud IPs have been seen 403-blocked on Europe PMC search RSS (FeedFlow_Pending);
+NOTE: some cloud IPs have been seen 403-blocked on Europe PMC search RSS;
 the REST search API is the supported path here; health_check reports the real status."""
 from __future__ import annotations
 

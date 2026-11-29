@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Today: the daily digest, 8-12 papers, first 3 marked "worth a deep read".
-/// Per the monitor plan the deep-dive 3 get full treatment (logic chain,
+/// The deep-dive 3 get full treatment (logic chain,
 /// methods, open resources) in the Reader; the rest get a compact summary.
 /// AI filtering can be switched off in Settings; when off, nothing is
 /// silently removed from this list.

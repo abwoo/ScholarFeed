@@ -3,8 +3,8 @@ import Foundation
 /// Local feed client: pulls RSS 2.0, Atom and JSON Feed directly, on-device.
 /// Used when no backend is configured, and as the offline fallback.
 /// Respects feed rate limits: one fetch per feed at a time, and callers
-/// should space refreshes (the literature-monitor plan caps Crossref-style
-/// bursts; RSS hosts get the same courtesy — no parallel hammering).
+/// should space refreshes (no parallel hammering of a single host;
+/// RSS hosts get the same courtesy as API hosts).
 ///
 /// This client never scrapes Google Scholar pages and never bypasses a
 /// paywall: it only reads the feed XML/JSON the publisher itself serves.
