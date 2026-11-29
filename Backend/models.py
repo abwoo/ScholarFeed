@@ -282,7 +282,7 @@ class ResearchInterest(Base, TimestampMixin):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
     keyword: Mapped[str] = mapped_column(String(300), nullable=False)
-    cluster: Mapped[str | None] = mapped_column(String(100))  # one of the 8 keyword clusters
+    cluster: Mapped[str | None] = mapped_column(String(100))  # user-defined cluster name; no built-in list (see intelligence/classification.py)
     weight: Mapped[float] = mapped_column(Float, default=1.0)
     user: Mapped["User"] = relationship(back_populates="interests")
     __table_args__ = (UniqueConstraint("user_id", "keyword"),)

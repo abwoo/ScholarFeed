@@ -22,7 +22,13 @@ def test_relevance_title_hit_beats_abstract_only():
 
 
 def test_classify_clusters():
-    # "EEG decoding" is a validation-vertical example (see README §验证路线),
-    # not a pre-installed subscription: it only exercises the classifier.
-    assert "neuroscience" in classify("EEG decoding for BCI", None)
-    assert classify("Quantum dot lasers", None) == []
+    # No built-in clusters: with no clusters argument, even an EEG
+    # paper is Uncategorized. Clusters are data supplied by the caller
+    # (see test_classification_mechanism.py). "EEG decoding" here is
+    # only a validation-vertical example, not a pre-installed default.
+    from intelligence.classification import load_example_clusters
+    assert classify("EEG decoding for BCI", None) == ["Uncategorized"]
+    assert classify("Quantum dot lasers", None) == ["Uncategorized"]
+    example = load_example_clusters()
+    assert "neuroscience" in classify(
+        "EEG decoding for BCI", None, clusters=example)

@@ -26,6 +26,12 @@
 | 14 | CNKI | 无公开 API/RSS；解析器基于假设格式 | 用户发一封真实 CNKI 提醒邮件验证格式 |
 | 15 | IEEE / ScienceDirect / Research Square / SSRN | 全部 NEEDS_AUTH，无 Key 未验证 | 各自的 API Key / 机构授权 |
 
+## 1a. 分类缺口已修（机制层，2026-11-30）
+
+- 旧问题：5 个硬编码簇换学科即失效（经济/数学 92 条里 72 条无簇，命中多为子串误判）。
+- 现状：`Backend/intelligence/classification.py` 已重写为机制层——无内置簇（出厂默认空）、用户自定义簇（数据，`ResearchInterest.cluster` 分组）、来源学科标签（数据文件 `discipline_map.json`，查不到不猜）、词边界 + 最长短语优先 + 规则复数、未命中归 Uncategorized。原簇只以示例形式留在 `example_clusters.json`，且已删裸通用词。三轮真实池复测见 `Documentation/validation-econ-math.md` §8。
+- 仍在的诚实局限：覆盖率取决于用户定义的簇和来源的学科标签；不规则复数（matrix → matrices）仍会漏；来源层面已确定主题的拉取仍建议不要再过严格标题/摘要词过滤。
+
 ## 2. 已知功能缺口（代码里明确标出的占位）
 
 - `GET /feeds/` 返回空列表占位（订阅源列表未从 `SubscriptionSource` 接线）。

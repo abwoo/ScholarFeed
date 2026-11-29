@@ -236,9 +236,9 @@ arXiv API 静默返回 0 条。本轮为前 3 篇深讲拉取完整摘要时实�
   且无日期、无 DOI）。
 - 关键词过滤对经济 / 数学召回不足（§2 漏网清单），且来源层面已确定
   主题的拉取不应再用同一套严格词过滤。
-- **分类器缺口（最大发现）：5 个硬编码簇对经济 / 数学基本不覆盖，
-  72/92 无簇，命中多为子串误判。** 通用产品需要用户自定义簇或按来源
-  学科标签分类，而不是靠这 5 个簇；这是产品决策，未在本轮改。
+- **分类器缺口（最大发现，已于同日机制层修完，见 §9）：5 个硬编码簇
+  对经济 / 数学基本不覆盖，72/92 无簇，命中多为子串误判。** 通用产品
+  需要用户自定义簇或按来源学科标签分类，而不是靠这 5 个簇。
 - NBER 条目无日期、无 DOI，在按新近 + DOI 的排序里系统性吃亏；标题
   含作者后缀（" -- by …"），解析未剥离。
 - iOS 未编译、未真机验证；后端持续更新 + 推送未验证（docker 未跑、
@@ -258,9 +258,11 @@ arXiv API 静默返回 0 条。本轮为前 3 篇深讲拉取完整摘要时实�
 
 **不通 / 有缺口的层面（同样是结论的一部分）：**
 
-1. **分类不通。** 5 个硬编码簇换学科即失效（78% 无簇 + 子串误判）。
-   这是三轮验证里第一次暴露的架构级缺口：分类必须改成用户自定义
-   或来源学科标签，否则每扩一个学科就要硬编码一轮簇。
+1. **分类不通（已于同日机制层修完，见 §8）。** 5 个硬编码簇换学科
+   即失效（78% 无簇 + 子串误判）。这是三轮验证里第一次暴露的
+   架构级缺口：分类已改成用户自定义簇（数据）+ 来源学科标签
+   （数据文件）+ 词边界/最长短语/Uncategorized 回退，不再有硬
+   编码簇。
 2. **来源覆盖不通。** 经济 / 数学没有生物医学那样丰富的免费期刊
    RSS，基本只剩 arXiv + NBER；OpenAlex / Semantic Scholar 在本机
    共享 IP 下 429。换学科时“免费源丰富度”本身就是变量，不能假设
@@ -277,7 +279,72 @@ arXiv API 静默返回 0 条。本轮为前 3 篇深讲拉取完整摘要时实�
 暴露 arXiv RSS 空与 API 断连，第二轮暴露去重误合并与 Crossref 查询
 质量，第三轮暴露分类与过滤召回）。
 
-## 8. 交付物
+## 8. 分类缺口修复（2026-11-30，机制层——不是再加几个簇）
+
+**问题能不能一次性修好、以后换学科也不出问题？答案：机制能一次
+性修好，覆盖率不能——两者要分开说。**
+
+修在机制层（`Backend/intelligence/classification.py` 重写，
+`Backend/intelligence/discipline_map.json` 与
+`example_clusters.json` 为数据文件）：
+
+1. **删掉写死簇。** 5 个硬编码簇（neuroscience、
+   artificial_intelligence、signal_methods、clinical、hardware）及
+   其关键词表已全部删除；出厂默认簇列表为空。
+2. **三层机制，按优先级。** (a) 用户自定义簇（数据）：簇名 +
+   关键词列表由调用方传入，或由 `ResearchInterest` 行按 `cluster`
+   字段分组得到，存在数据库里，不在代码里；(b) 来源学科标签
+   （数据）：arXiv 分类等来源元数据在 `discipline_map.json` 里查
+   表映射（如 `econ.EM` → economics、`cs.AI` →
+   computer_science），查不到返回空，绝不猜；(c) 词边界匹配 +
+   最长短语优先 + Uncategorized 回退：关键词只按完整短语匹配，
+   长短语重叠时长的赢（"neural network" 不再被 "neural" 抢走），
+   末词允许规则复数（"neural network" 匹配 "neural networks"），
+   什么都命中不了就归 Uncategorized，不硬塞进错簇。
+3. **旧簇只作示例。** 原 5 个簇里只有 neuroscience /
+   artificial_intelligence 以示例形式留在
+   `example_clusters.json`（并补了 economics / mathematics 示例），
+   且关键词已去掉裸通用词（"neural"、"brain"、"cognitive"、
+   "sensor" 全部删除）；`classify()` 不传簇时永远不用它们。
+
+**以后换学科要做什么 / 不要做什么：** 要做——加数据行：往
+`example_clusters.json` 同类文件、用户自定义簇或
+`discipline_map.json` 里加一行（簇名 + 关键词，或分类前缀 →
+学科标签），或在 App 里新建一个簇；不要做——改代码、加测试里的
+学科名、再硬编码一个簇。`test_classification_mechanism.py` 里有
+一个虚构学科（marine archaeology）的测试专门证明这一点：只加
+数据、不改代码就能分类正确。
+
+**三轮复测（真实池，脚本在 /tmp，未进库）：** 用 EEG/BCI（78
+条）、AI for Science（64 条）、经济/数学（日报 12 条）三轮验证
+池的真实标题/摘要跑同一套新代码（簇由示例数据提供），与旧逻辑
+逐条对比：
+- EEG/BCI：新 neuroscience 72、Uncategorized 6（旧 78 全标
+  neuroscience，含 6 条实际无 EEG 关键词的）；"neural network"
+  出现时新分类的 neuroscience 命中经 `matched` 核查全部由
+  eeg / electroencephalography / brain-computer interface /
+  motor imagery 驱动，裸词 "neural" 在新代码里已不存在，不可
+  能再造成该误判。
+- AI for Science：新 artificial_intelligence 37、Uncategorized
+  26（旧：neuroscience 19 含误判、Uncategorized 折合 18）；新
+  26 条 Uncategorized 是诚实的——示例簇只覆盖 4 个方向，材料、
+  生物、地球观测等没有用户定义的簇，就不该硬猜。
+- 经济/数学日报 12 篇：新 economics 4、mathematics 7、
+  artificial_intelligence 2，Uncategorized 0（旧：10 篇无簇，
+  2 篇误判 neuroscience）。
+- 全量测试 98 通过、0 失败（原来 85 个，新增 13 个机制测试，
+  含虚构学科、子串/最长短语、词边界、复数、来源学科、未命中
+  回退、三轮合成复测）。
+
+**诚实局限（修完仍在，不是 bug）：** (a) 覆盖率取决于用户定义
+的簇和来源的学科标签——示例簇很窄，不代表真实覆盖率；用户不
+定义簇、来源又无学科标签时，论文就是 Uncategorized，这是设计
+如此，不是漏标；(b) 复数规则只覆盖规则复数（-s），不规则复数
+（matrix → matrices）仍会漏；(c) 来源层面已确定主题的拉取（如
+NBER）仍建议不要再过严格标题/摘要词过滤（见 §2），分类修好不
+等于过滤召回修好。
+
+## 9. 交付物
 
 - 本报告：`Documentation/validation-econ-math.md`
 - 私人工作细节：`~/workspace/scholarfeed-validation-private/econ-math/`

@@ -59,7 +59,7 @@ iOS/
 ├── Features/
 │   ├── Today/TodayView.swift        # 日报 8–12 篇，前 3 篇值得精读置顶
 │   ├── Feeds/FeedsView.swift        # 分组、按类型筛选、OPML 导入导出、失效检测、拖动排序、暂停、更新频率
-│   ├── Search/SearchView.swift      # 本地检索 + 后端检索 + 8 个关键词簇
+│   ├── Search/SearchView.swift      # 本地检索 + 后端检索 + 用户自定义关键词簇（无内置簇）
 │   ├── Library/LibraryView.swift    # 收藏 / 离线 PDF / 标签 / 阅读历史
 │   ├── Reader/ReaderView.swift      # 摘要、PDFKit、高亮批注、离线下载、翻译、BibTeX/RIS、Zotero、原文跳转、AI 摘要
 │   ├── Settings/SettingsView.swift  # 后端地址、Token、AI 筛选开关、日报篇数
