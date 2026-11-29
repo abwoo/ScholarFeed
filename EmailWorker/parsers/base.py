@@ -117,6 +117,67 @@ def soup_or_none(html: str):
         return None
 
 
+def _strip_tags(text: str) -> str:
+    """Strip HTML tags + unescape entities (stdlib only)."""
+    import html as _html
+
+    return clean(_html.unescape(re.sub(r"<[^>]+>", " ", text or "")))
+
+
+def extract_html_blocks(html: str, block_class: str) -> list[dict]:
+    """Stdlib-only fallback for ``.block_class`` article blocks.
+
+    Used when BeautifulSoup is unavailable: parsers must not silently
+    lose journal/date metadata just because bs4 is missing. Splits the
+    HTML on ``<div class="block_class">`` markers and extracts the first
+    link, ``.meta`` line and ``.abstract`` from each chunk with regex.
+    Returns [{'title', 'url', 'meta', 'snippet'}]; empty list when the
+    HTML carries no such blocks.
+    """
+    if not html or not block_class:
+        return []
+    parts = re.split(
+        r'<div[^>]*class="[^"]*\b' + re.escape(block_class) + r'\b[^"]*"[^>]*>',
+        html,
+        flags=re.IGNORECASE,
+    )
+    blocks: list[dict] = []
+    for chunk in parts[1:]:
+        m = re.search(r'<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>', chunk, flags=re.IGNORECASE | re.DOTALL)
+        if not m:
+            continue
+        title = _strip_tags(m.group(2))
+        if len(title) < 5:
+            continue
+        meta_m = re.search(
+            r'<div[^>]*class="[^"]*\bmeta\b[^"]*"[^>]*>(.*?)</div>',
+            chunk, flags=re.IGNORECASE | re.DOTALL,
+        )
+        abs_m = re.search(
+            r'<div[^>]*class="[^"]*\babstract\b[^"]*"[^>]*>(.*?)</div>',
+            chunk, flags=re.IGNORECASE | re.DOTALL,
+        )
+        blocks.append({
+            "title": title,
+            "url": m.group(1),
+            "meta": _strip_tags(meta_m.group(1)) if meta_m else "",
+            "snippet": _strip_tags(abs_m.group(1)) if abs_m else "",
+            "raw": _strip_tags(chunk),
+        })
+    return blocks
+
+
+def drafts_from_html_blocks(html: str, block_class: str, source_type: str) -> list:
+    """Build PaperDrafts from ``.block_class`` blocks without bs4."""
+    drafts = []
+    for b in extract_html_blocks(html, block_class):
+        drafts.append(draft_from_block(
+            title=b["title"], source_type=source_type, source_url=b["url"],
+            meta=b["meta"], snippet=b["snippet"], raw_ref=b["raw"],
+        ))
+    return drafts
+
+
 def draft_from_block(
     *,
     title: str,

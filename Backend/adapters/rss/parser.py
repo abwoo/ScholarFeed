@@ -70,7 +70,18 @@ def _entry_to_raw(entry) -> RawItem:
     for e in entry:
         tag = _local(e.tag)
         txt = (e.text or "").strip()
-        if tag in ("title", "link", "description", "summary", "doi", "guid"):
+        if tag == "link":
+            # Atom links carry the URL in the href attribute (<link href="..."
+            # rel="alternate"/>), not in element text; RSS links use text.
+            # Without this, every Atom entry (e.g. arXiv API) lost its URL
+            # and downstream arxiv_id extraction returned None.
+            href = (e.get("href") or "").strip()
+            rel = (e.get("rel") or "").strip().lower()
+            if href and rel in ("", "alternate"):
+                fields.setdefault("link", href)
+            elif txt:
+                fields.setdefault("link", txt)
+        elif tag in ("title", "description", "summary", "doi", "guid"):
             fields.setdefault(tag, txt)
         elif tag in ("pubdate", "published", "updated", "date", "issued"):
             fields.setdefault("published", txt)

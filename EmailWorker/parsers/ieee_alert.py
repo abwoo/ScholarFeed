@@ -31,7 +31,10 @@ def can_handle(email: ParsedEmail) -> bool:
 def _parse_html(email: ParsedEmail) -> list[PaperDraft]:
     soup = base.soup_or_none(email.html_body)
     if soup is None:
-        return []
+        # bs4 unavailable: stdlib regex fallback so journal/date are not
+        # silently lost (this was the root cause of the empty-journal
+        # failures). See base.drafts_from_html_blocks.
+        return base.drafts_from_html_blocks(email.html_body, "ieee-result", SOURCE_TYPE)
     drafts: list[PaperDraft] = []
     blocks = soup.select(".ieee-result")
     if not blocks:
