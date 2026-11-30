@@ -23,6 +23,7 @@ Error mapping (all Chinese, never leaking the key):
 from __future__ import annotations
 
 import datetime as dt
+import json
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -31,7 +32,8 @@ from sqlalchemy.orm import Session
 from api.config import AIConfig, get_ai_config
 from api.deps import get_db
 from intelligence.ai_client import (
-    AIClient, AIError, NOT_MENTIONED, NOT_VERIFIED, _verify_quote_list,
+    AIClient, AIError, NOT_MENTIONED, NOT_VERIFIED, _strip_code_fence,
+    _verify_quote_list,
 )
 
 router = APIRouter()
@@ -388,3 +390,127 @@ def ask_about_paper(req: AskRequest, db: Session = Depends(get_db),
         basis=basis,
         model=result.get("model") or client.config.model,
     )
+
+
+# ---------------------------------------------------------------------------
+# Cross-paper comparison (2026-11-30, second-tier, A group).
+#
+# Reused by POST /ai/compare (routers/compare.py). The prompt and the
+# parser live here so the compare router and any later caller share
+# exactly one set of rules; nothing in interpret/ask above is touched.
+#
+# Rules enforced in parse_comparison, whatever the model returned:
+# - one cell per (paper, column); the five columns are fixed:
+#   research_question / method / data / results / limitations;
+# - a cell is only kept when it carries at least one quote that
+#   appears VERBATIM in THAT paper's own text (title + abstract +
+#   full text). A quote from another paper is dropped, and a cell
+#   left with no verified quote becomes text "未提及", quotes [] —
+#   never a paraphrase without evidence, never another paper's
+#   content smuggled into this paper's cell;
+# - a missing / empty cell is "未提及", never invented.
+# ---------------------------------------------------------------------------
+
+COMPARE_COLUMNS = (
+    "research_question",  # 研究问题
+    "method",             # 方法
+    "data",               # 数据
+    "results",            # 结果
+    "limitations",        # 局限
+)
+
+COMPARE_COLUMN_LABELS = {
+    "research_question": "研究问题",
+    "method": "方法",
+    "data": "数据",
+    "results": "结果",
+    "limitations": "局限",
+}
+
+NOT_MENTIONED_CELL = "未提及"
+
+COMPARE_SYSTEM_PROMPT = (
+    "你是一名学术论文对比助手。用户给出 2–5 篇论文，每篇都标了篇号"
+    "（第 1 篇、第 2 篇……）。只根据所给的各篇文本作答，不用训练知识"
+    "补充，不编造未提供的事实，绝不把别篇的内容写进本篇的格子。"
+    "输出必须是严格的 JSON 对象（不要用代码块包裹），只含一个字段"
+    "{\"papers\": [{\"paper_id\": \"...\", "
+    "\"research_question\": {\"text\": \"...\", \"quotes\": [\"...\"]}, "
+    "\"method\": {...}, \"data\": {...}, \"results\": {...}, "
+    "\"limitations\": {...}}]}，数组顺序与所给篇号一致。"
+    "每个 quotes 里的引用必须是该篇原文中逐字出现的句子，不得改写、"
+    "不得编造，不得引用别篇的句子。该篇没提到的格子，text 只写"
+    "“未提及”，quotes 为空数组。不知道就写未提及，不要猜测。"
+)
+
+
+def build_compare_prompt(papers: list[dict]) -> str:
+    """User prompt for a comparison: each paper's text under its own
+    numbered heading, so the model (and the parser) can attribute every
+    quote to exactly one paper. ``papers`` is a list of
+    {"paper_id", "title", "text"}; "text" is title + abstract (+ full
+    text when cached) joined by the caller."""
+    parts = ["请对比以下各篇论文，按五列填表：研究问题、方法、数据、"
+             "结果、局限。每篇一行，每格都要带出处。"]
+    for i, paper in enumerate(papers, start=1):
+        text = (paper.get("text") or "").strip()
+        parts.append(f"--- 第 {i} 篇（paper_id：{paper.get('paper_id')}）---")
+        parts.append(f"标题：{paper.get('title') or ''}")
+        parts.append(text[:20000] if text else "（无摘要与全文，未核实）")
+    return "\n".join(parts)
+
+
+def parse_comparison(raw_text: str, papers: list[dict]) -> dict:
+    """Parse the model's comparison JSON into
+    {"papers": {paper_id: {column: {"text", "quotes"}}}}.
+
+    Guarantees, whatever the model returned:
+    - every requested paper appears, with all five columns;
+    - a cell keeps its text only if at least one of its quotes is a
+      verbatim substring of THAT paper's own text; otherwise the cell
+      is {"text": "未提及", "quotes": []}. A quote that belongs to a
+      different paper is dropped even if it is verbatim somewhere
+      else — cross-paper quotes never land in the wrong cell.
+    Raises AIError("bad_response") when the output is not parseable JSON.
+    """
+    try:
+        data = json.loads(_strip_code_fence(raw_text))
+    except (json.JSONDecodeError, IndexError):
+        raise AIError("bad_response", "模型返回的内容不是合法的 JSON，已丢弃，未编造对比表。")
+    if not isinstance(data, dict):
+        raise AIError("bad_response", "模型返回的内容不是合法的 JSON 对象，已丢弃，未编造对比表。")
+
+    source_by_id: dict[str, str] = {}
+    for paper in papers:
+        source_by_id[paper.get("paper_id")] = (
+            f"{paper.get('title') or ''}\n{paper.get('text') or ''}")
+
+    model_rows: dict[str, dict] = {}
+    raw_papers = data.get("papers")
+    if isinstance(raw_papers, list):
+        for row in raw_papers:
+            if isinstance(row, dict) and isinstance(row.get("paper_id"), str):
+                model_rows[row["paper_id"]] = row
+
+    out: dict[str, dict] = {}
+    for paper in papers:
+        paper_id = paper.get("paper_id")
+        row = model_rows.get(paper_id) or {}
+        source_text = source_by_id.get(paper_id, "")
+        cells: dict[str, dict] = {}
+        for column in COMPARE_COLUMNS:
+            raw_cell = row.get(column)
+            if not isinstance(raw_cell, dict):
+                raw_cell = {"text": "", "quotes": []}
+            text = raw_cell.get("text")
+            if not isinstance(text, str):
+                text = ""
+            text = text.strip()
+            # Quotes are verified against THIS paper's text only.
+            quotes = _verify_quote_list(raw_cell.get("quotes"), source_text)
+            if not quotes or not text or text == NOT_MENTIONED_CELL:
+                # No verified evidence for this cell: say so plainly.
+                text, quotes = NOT_MENTIONED_CELL, []
+            cells[column] = {"text": text, "quotes": quotes}
+        out[paper_id] = cells
+    return {"papers": out}

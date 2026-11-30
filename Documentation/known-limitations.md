@@ -207,3 +207,9 @@ iOS 端状态已核实：删除 / 开关 / 断开走 UserDefaults overrides（`P
 - 已做完（代码与测试，未提交、未推送——风险扫查轮正在同一棵树上改动，待其推完同步后再推本轮）：全文管线（优先级与缓存见 `Documentation/fulltext.md`）、Exa 两个真实调用点（全文兜底 + `POST /plugins/exa/search`）、AI 深讲接全文、就这篇问答、图表单独看。全量 `./run_tests.sh` **348 passed**。
 - 开放 PDF 提文字当前休眠（无 pypdf/pdfminer 等库），PDF 正文走 Exa contents 兜底；无 Exa Key 且论文只有 PDF 时，全文仍只有摘要。
 - iOS 只做静态检查，未编译；Reader 里三个新文件（ReaderFullText/ReaderQA/ReaderFigures）已注册进 pbxproj 的 app target，需 Mac 上编译验证（特别是 `HighlightableAbstractView` 复用于全文、`fullScreenCover(item:)`、`navigationDestination` 三处）。
+
+## 7d. 第二档 + 第三档能力（引用链 + 跨篇对比 + Zotero 双向 + Obsidian 导出 + 稍后读 + 阅读进度，2026-11-30；多设备同步不做）
+
+- 已做完并已推送（与本节同批）：引用链（Crossref + OpenAlex，429 退避、失败明示）、跨篇对比（五列表、逐格 quote 校验）、Zotero 双向（拉回/推送/冲突最新者胜）、Obsidian 导出（Markdown + obsidian://new）、稍后读队列（SwiftData 持久化，与收藏互不干扰）、阅读进度与预计时间（中文 400 字/分钟、英文 200 词/分钟估算，进度只存本地）。全量 `./run_tests.sh` **424 passed**（358 + 新增 66，全部 mock 网络）。iOS 只做静态检查（50 个 Swift 文件括号平衡，剥离字符串/注释/多行字符串后计数），未在本机编译；7 个新 Swift 文件已注册进 pbxproj 的 app target，project.yml 用目录 glob，regenerate 时自动拾取。
+- 诚实局限：OpenAlex 在共享 IP 上曾 429，只能优雅降级、不能保证该源可用；Crossref 引用质量取决于出版社是否 deposit 结构化 reference，只有 unstructured 文本的条目原样保留；对比与引用缓存后端是进程内存、重启即失（iOS 侧 UserDefaults 缓存 7 天可顶一层）；Zotero 拉回条目只有年份、publishedAt 留空，本地论文无编辑时间戳、本地改过笔记/高亮可能漏判冲突；阅读进度恢复是 5 个离散锚点的“附近”，不是精确到行，且一次会话内只增不减；多设备同步用户明确不做，队列与进度只存本机。
+- 仍需用户在真机上复核：引用链点进一篇顺着找下去；选三篇做对比；配 Zotero Key 拉回再推回；导出一篇笔记到 Obsidian；加一篇稍后读、重启后还在；打开一篇长文看预计时间与进度续读；编译时重点看 7 个新文件的 target 注册、`navigationDestination(item:)` 推 ReaderView、`ZoteroSyncItem` 的自定义 `init(from:)` 与合成 `encode(to:)`、`ScrollViewReader` 包裹后的布局。

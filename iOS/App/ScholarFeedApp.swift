@@ -99,7 +99,7 @@ struct ScholarFeedApp: App {
     ///    to uninstall the app, because uninstalling would delete the
     ///    preserved old database with it.
     static func makeModelContainer() -> (container: ModelContainer, failureMessage: String?) {
-        let schema = Schema([StoredPaper.self, StoredSubscription.self, StoredCollection.self, StoredHighlight.self, StoredPaperNote.self])
+        let schema = Schema([StoredPaper.self, StoredSubscription.self, StoredCollection.self, StoredHighlight.self, StoredPaperNote.self, StoredReadLater.self])
         let storeURL = applicationSupportURL?.appendingPathComponent("default.store")
         var backupMade = true
         if let storeURL, FileManager.default.fileExists(atPath: storeURL.path) {

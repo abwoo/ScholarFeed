@@ -76,6 +76,13 @@
 		F3644F872AFE217B704B9A27 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D5B0AF4422A721C0F1ED585 /* Models.swift */; };
 		F3D89328678E0389EDA11ECA /* TodayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CEA4EFB66ACB4F9A809A492 /* TodayView.swift */; };
 		F7BA4B1CD32AFEBA3F4102DA /* Glass.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26AB9ECD3CA58A397078D04F /* Glass.swift */; };
+		5A82B795350D85D9079C02B2 /* ReaderCitations.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2ECF58070FCC410798DC37CB /* ReaderCitations.swift */; };
+		977FC11A6FBBB207B1C62AC8 /* ReaderCompare.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4488C1D8DFAF31242EBEC5C /* ReaderCompare.swift */; };
+		A4B92A052770EED6CCC967AD /* ObsidianExportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48A4C00B6C006B9B0DC97F5D /* ObsidianExportSheet.swift */; };
+		CEEE8C435A9BFA5790A0BB3A /* ReadingProgress.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E967D03D30DCACD9E4CE7AB /* ReadingProgress.swift */; };
+		D5C68E48AF99A70EAEA102D1 /* ZoteroSyncView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6452F8F3CB3F01DDBD200F75 /* ZoteroSyncView.swift */; };
+		1771D0EE4B7FCAAE3D7D2E18 /* ReadLaterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23E2731F6998245290DD5937 /* ReadLaterView.swift */; };
+		1C96C7852CEFD4B8F9556673 /* ReadLater.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2695AAA5B7D7C36555796718 /* ReadLater.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -166,6 +173,13 @@
 		E2AB97B969C092D893E7F6F5 /* ScholarFeedTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ScholarFeedTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		E3F734D1EC4AE80A512A879B /* KeychainHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainHelper.swift; sourceTree = "<group>"; };
 		EFE80F3E2A972610E9065B05 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		2ECF58070FCC410798DC37CB /* ReaderCitations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderCitations.swift; sourceTree = "<group>"; };
+		E4488C1D8DFAF31242EBEC5C /* ReaderCompare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderCompare.swift; sourceTree = "<group>"; };
+		48A4C00B6C006B9B0DC97F5D /* ObsidianExportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ObsidianExportSheet.swift; sourceTree = "<group>"; };
+		3E967D03D30DCACD9E4CE7AB /* ReadingProgress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingProgress.swift; sourceTree = "<group>"; };
+		6452F8F3CB3F01DDBD200F75 /* ZoteroSyncView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZoteroSyncView.swift; sourceTree = "<group>"; };
+		23E2731F6998245290DD5937 /* ReadLaterView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadLaterView.swift; sourceTree = "<group>"; };
+		2695AAA5B7D7C36555796718 /* ReadLater.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadLater.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -283,6 +297,7 @@
 			children = (
 				E3F734D1EC4AE80A512A879B /* KeychainHelper.swift */,
 				80E0AF4C9A0CB8F280C58B43 /* Store.swift */,
+				2695AAA5B7D7C36555796718 /* ReadLater.swift */,
 			);
 			path = Persistence;
 			sourceTree = "<group>";
@@ -358,6 +373,8 @@
 			isa = PBXGroup;
 			children = (
 				4278329258D732C5CE3604CC /* LibraryView.swift */,
+				23E2731F6998245290DD5937 /* ReadLaterView.swift */,
+				6452F8F3CB3F01DDBD200F75 /* ZoteroSyncView.swift */,
 			);
 			path = Library;
 			sourceTree = "<group>";
@@ -371,6 +388,10 @@
 				53131CD36CFD0BD6A9C88734 /* ReaderFullText.swift */,
 				611D8C22BB04BDD8C4712E99 /* ReaderQA.swift */,
 				660074DB43CEBC833AFBA811 /* ReaderFigures.swift */,
+				3E967D03D30DCACD9E4CE7AB /* ReadingProgress.swift */,
+				48A4C00B6C006B9B0DC97F5D /* ObsidianExportSheet.swift */,
+				E4488C1D8DFAF31242EBEC5C /* ReaderCompare.swift */,
+				2ECF58070FCC410798DC37CB /* ReaderCitations.swift */,
 			);
 			path = Reader;
 			sourceTree = "<group>";
@@ -569,6 +590,8 @@
 				F7BA4B1CD32AFEBA3F4102DA /* Glass.swift in Sources */,
 				159CDD6762C0609E02D1E124 /* KeychainHelper.swift in Sources */,
 				A8E208D5F8D2280278F16F82 /* LibraryView.swift in Sources */,
+				1771D0EE4B7FCAAE3D7D2E18 /* ReadLaterView.swift in Sources */,
+				D5C68E48AF99A70EAEA102D1 /* ZoteroSyncView.swift in Sources */,
 				3758CCBDD82E132EF73902CC /* Models.swift in Sources */,
 				368A31C4F8F044173CCC627E /* OPMLParser.swift in Sources */,
 				457A3A05DAB9EB9B7764AABB /* RSSClient.swift in Sources */,
@@ -578,6 +601,10 @@
 				C17A52117076C1B7FA546EBF /* ReaderFullText.swift in Sources */,
 				43225AA3D28E7EA41517EC2D /* ReaderQA.swift in Sources */,
 				D6701279D92F413118453118 /* ReaderFigures.swift in Sources */,
+				CEEE8C435A9BFA5790A0BB3A /* ReadingProgress.swift in Sources */,
+				A4B92A052770EED6CCC967AD /* ObsidianExportSheet.swift in Sources */,
+				977FC11A6FBBB207B1C62AC8 /* ReaderCompare.swift in Sources */,
+				5A82B795350D85D9079C02B2 /* ReaderCitations.swift in Sources */,
 				D28F2E11E6693C6A658DE557 /* SampleData.swift in Sources */,
 				7ABE2898DFB089FB61424F41 /* ScholarFeedApp.swift in Sources */,
 				C5FB0601E9E20D0709409F94 /* SearchEngine.swift in Sources */,
@@ -585,6 +612,7 @@
 				970BEEB4BB4CF7A9FDFC88F7 /* SettingsView.swift in Sources */,
 				192790AA36BDC13270B486CB /* SharedDigestStore.swift in Sources */,
 				2F96EF74CBBF6D9AD3CEE738 /* Store.swift in Sources */,
+				1C96C7852CEFD4B8F9556673 /* ReadLater.swift in Sources */,
 				F3D89328678E0389EDA11ECA /* TodayView.swift in Sources */,
 				1881823E7B421CB2AB6AA0F4 /* UUIDv5.swift in Sources */,
 				1EC3FF0C76E7C401F9AE8505 /* AIClient.swift in Sources */,

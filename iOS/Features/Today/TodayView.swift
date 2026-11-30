@@ -90,6 +90,7 @@ struct TodayView: View {
                             title: "Today",
                             subtitle: todaySubtitle
                         )
+                        ReadLaterTodayEntryRow()
                         if !digest.deepDivePapers.isEmpty {
                             VStack(alignment: .leading, spacing: SFSpacing.itemGap) {
                                 Text("值得精读")

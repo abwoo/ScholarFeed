@@ -1,3 +1,4 @@
+import SwiftData
 import SwiftUI
 
 /// Library: saved papers, reading history, offline PDFs, notes and tags.
@@ -20,6 +21,8 @@ import SwiftUI
 struct LibraryView: View {
     @Environment(AppState.self) private var appState
     @State private var scannedDownloadedIDs: Set<String> = []
+    @Query(sort: [SortDescriptor(\StoredReadLater.addedAt, order: .reverse)])
+    private var readLaterQueue: [StoredReadLater]
 
     private var downloadedPapers: [Paper] {
         searchCorpus(from: appState).filter { scannedDownloadedIDs.contains($0.id) }
@@ -32,6 +35,13 @@ struct LibraryView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("稍后读") {
+                    NavigationLink {
+                        ReadLaterView()
+                    } label: {
+                        LibraryEntryRow(title: "稍后读", systemImage: "clock", count: readLaterQueue.count)
+                    }
+                }
                 Section("收藏") {
                     NavigationLink {
                         SavedPapersListView()
@@ -58,6 +68,13 @@ struct LibraryView: View {
                         ReadingHistoryListView()
                     } label: {
                         LibraryEntryRow(title: "阅读历史", systemImage: "clock", count: appState.readingHistory.count)
+                    }
+                }
+                Section("Zotero") {
+                    NavigationLink {
+                        ZoteroSyncView()
+                    } label: {
+                        LibraryEntryRow(title: "Zotero 同步", systemImage: "arrow.left.arrow.right", count: 0)
                     }
                 }
             }
@@ -229,9 +246,21 @@ private struct SavedPapersListView: View {
     @Environment(AppState.self) private var appState
     @State private var taggingPaper: Paper?
     @State private var newTagText = ""
+    // Cross-paper compare (2026-11-30, second tier): pick 2–5 saved
+    // papers, tap 对比, and a five-column table opens. Selection never
+    // changes saved state — it only picks the papers to compare.
+    @State private var isSelecting = false
+    @State private var selectedPaperIDs = Set<String>()
+    @State private var comparisonPapers: [Paper] = []
+    @State private var isShowingComparison = false
 
     var body: some View {
         List {
+            if isSelecting {
+                Text("选 2–5 篇，点右下角的“对比”看一张五列表。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             if appState.savedPapers.isEmpty {
                 ContentUnavailableView {
                     Label("暂无收藏", systemImage: "bookmark")
@@ -243,8 +272,24 @@ private struct SavedPapersListView: View {
                 }
             } else {
                 ForEach(appState.savedPapers) { paper in
-                    Button { appState.selectedPaper = paper } label: {
-                        PaperRowView(paper: paper, isSaved: true, isRead: appState.isRead(paper))
+                    Button {
+                        if isSelecting {
+                            if selectedPaperIDs.contains(paper.id) {
+                                selectedPaperIDs.remove(paper.id)
+                            } else {
+                                selectedPaperIDs.insert(paper.id)
+                            }
+                        } else {
+                            appState.selectedPaper = paper
+                        }
+                    } label: {
+                        HStack {
+                            if isSelecting {
+                                Image(systemName: selectedPaperIDs.contains(paper.id) ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(selectedPaperIDs.contains(paper.id) ? .accent : .secondary)
+                            }
+                            PaperRowView(paper: paper, isSaved: true, isRead: appState.isRead(paper))
+                        }
                     }
                     .buttonStyle(.plain)
                     .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
@@ -261,6 +306,27 @@ private struct SavedPapersListView: View {
             }
         }
         .navigationTitle("收藏")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(isSelecting ? "取消" : "选择") {
+                    isSelecting.toggle()
+                    if !isSelecting { selectedPaperIDs.removeAll() }
+                }
+                .disabled(appState.savedPapers.isEmpty)
+            }
+            if isSelecting {
+                ToolbarItem(placement: .bottomBar) {
+                    Button("对比（\(selectedPaperIDs.count)）") {
+                        comparisonPapers = appState.savedPapers.filter { selectedPaperIDs.contains($0.id) }
+                        isShowingComparison = true
+                    }
+                    .disabled(!(2...5).contains(selectedPaperIDs.count))
+                }
+            }
+        }
+        .navigationDestination(isPresented: $isShowingComparison) {
+            CompareTableView(papers: comparisonPapers, backendBaseURL: appState.backendBaseURL)
+        }
         .alert("添加标签", isPresented: Binding(
             get: { taggingPaper != nil },
             set: { if !$0 { taggingPaper = nil } }

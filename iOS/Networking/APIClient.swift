@@ -222,6 +222,39 @@ actor APIClient {
                               body: AskRequest(paperID: id, question: question))
     }
 
+    /// Citations for one paper (2026-11-30, second tier): references
+    /// (what this paper cited) and cited-by (who cited it). The
+    /// backend returns `status` "ok" | "not_verified" |
+    /// "source_unavailable" with a Chinese reason; a missing paper is
+    /// nil, never an invented empty list.
+    func fetchReferences(id: String) async throws -> CitationListResponse? {
+        do {
+            return try await get(path: "/api/v1/papers/\(id)/references")
+        } catch APIError.notFound {
+            return nil
+        }
+    }
+
+    func fetchCitedBy(id: String) async throws -> CitationListResponse? {
+        do {
+            return try await get(path: "/api/v1/papers/\(id)/cited_by")
+        } catch APIError.notFound {
+            return nil
+        }
+    }
+
+    /// Cross-paper comparison (2026-11-30, second tier): 2–5 papers,
+    /// one table with five columns. Every cell carries its source
+    /// quotes; a cell with no source says “未提及” on the backend.
+    func comparePapers(ids: [String]) async throws -> PaperComparison {
+        struct CompareRequest: Encodable {
+            var paperIDs: [String]
+            enum CodingKeys: String, CodingKey { case paperIDs = "paper_ids" }
+        }
+        return try await post(path: "/api/v1/ai/compare",
+                              body: CompareRequest(paperIDs: ids))
+    }
+
     /// Related-full-text search via the backend Exa plugin route.
     /// GAP (2026-11-30, verified against Backend/api/routers/plugins.py
     /// in the live working tree): no such route exists yet — the plugins

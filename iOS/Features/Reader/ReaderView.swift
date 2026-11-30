@@ -78,6 +78,11 @@ struct ReaderView: View {
     // ReaderFigures.swift。这里只留一个跳转到插件页的状态（全文
     // 缺失且 Exa 未接 Key 时用）。
     @State private var isShowingPlugins = false
+    @State private var isShowingObsidianExport = false
+    // 稍后读 + 阅读进度（2026-11-30，第三档 C 组）：队列走 SwiftData
+    //（StoredReadLater，与收藏互不干扰）；进度只存本地 UserDefaults。
+    @State private var isInReadLater = false
+    @State private var readingProgressValue: Double = 0
 
     /// 摘要加载分开的状态机：正文、摘要、AI 解读各管各的，
     /// 一个卡住不拖垮整页。
@@ -113,9 +118,19 @@ struct ReaderView: View {
 
     var body: some View {
         NavigationStack {
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     PaperHeaderView(paper: paper)
+                        .id(ReadingProgressAnchor.top.rawValue)
+                        .onAppear { recordReadingProgress(ReadingProgressAnchor.top.progress) }
+                    // 预计时间 + 进度条（2026-11-30，第三档 C 组）：
+                    // 摘要 + 已缓存全文拼起来估算，文案永远带“（估算）”。
+                    ReadingProgressHeaderView(
+                        paperID: paper.id,
+                        text: readingEstimateText,
+                        progress: readingProgressValue
+                    )
                     AbstractView(
                         abstract: paper.abstract,
                         translatedAbstract: translatedAbstract,
@@ -128,6 +143,8 @@ struct ReaderView: View {
                         },
                         onTapHighlight: { highlight in editingHighlight = highlight }
                     )
+                    .id(ReadingProgressAnchor.quarter.rawValue)
+                    .onAppear { recordReadingProgress(ReadingProgressAnchor.quarter.progress) }
                     // 全文区：摘要下面、AI 解读上面（2026-11-30，Reader
                     // 第一档）。自带加载态与缓存，见 ReaderFullText.swift；
                     // 高亮桥接复用摘要的 HighlightableAbstractView。
@@ -141,13 +158,18 @@ struct ReaderView: View {
                         onTapHighlight: { highlight in editingHighlight = highlight },
                         onShowPlugins: { isShowingPlugins = true }
                     )
+                    .id(ReadingProgressAnchor.half.rawValue)
+                    .onAppear { recordReadingProgress(ReadingProgressAnchor.half.progress) }
                     PaperMetaView(paper: paper)
                     aiSummarySection
                     aiInterpretationSection
                     PaperQASection(paper: paper, backendBaseURL: appState.backendBaseURL)
                     FiguresSection(paper: paper, backendBaseURL: appState.backendBaseURL)
+                    PaperCitationsSection(paper: paper, backendBaseURL: appState.backendBaseURL)
                     actionsSection
                     highlightsSection
+                        .id(ReadingProgressAnchor.threeQuarters.rawValue)
+                        .onAppear { recordReadingProgress(ReadingProgressAnchor.threeQuarters.progress) }
                     PaperNoteEditorView(
                         noteText: $noteText,
                         hasSavedNote: paperNote != nil,
@@ -155,8 +177,14 @@ struct ReaderView: View {
                         onSave: { savePaperNote() },
                         onDelete: { deletePaperNote() }
                     )
+                    .id(ReadingProgressAnchor.bottom.rawValue)
+                    .onAppear { recordReadingProgress(ReadingProgressAnchor.bottom.progress) }
                 }
                 .padding()
+            }
+            .onAppear {
+                restoreReadingPosition(proxy: proxy)
+            }
             }
             .navigationTitle("Reader")
             .navigationBarTitleDisplayMode(.inline)
@@ -165,6 +193,14 @@ struct ReaderView: View {
                     Button { appState.toggleSaved(paper) } label: {
                         Label(appState.isSaved(paper) ? "取消收藏" : "收藏",
                               systemImage: appState.isSaved(paper) ? "bookmark.fill" : "bookmark")
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    // 稍后读（2026-11-30，第三档 C 组）：只写队列，
+                    // 不碰收藏状态——进队列不自动收藏，收藏也不进队列。
+                    Button { toggleReadLater() } label: {
+                        Label(isInReadLater ? "已在稍后读" : "稍后读",
+                              systemImage: isInReadLater ? "clock.fill" : "clock")
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -187,6 +223,11 @@ struct ReaderView: View {
                             requestOpenOriginal()
                         } label: {
                             Label("打开原文", systemImage: "safari")
+                        }
+                        Button {
+                            isShowingObsidianExport = true
+                        } label: {
+                            Label("导出到 Obsidian", systemImage: "square.and.arrow.up")
                         }
                         if localPDFURL != nil {
                             Button("删除已下载的 PDF", role: .destructive) {
@@ -218,6 +259,13 @@ struct ReaderView: View {
                     Text("原文链接无效，无法打开。")
                 }
             }
+            .sheet(isPresented: $isShowingObsidianExport) {
+                ObsidianExportSheet(
+                    paper: paper,
+                    highlights: highlights,
+                    paperNote: paperNote?.toPaperNote(),
+                    interpretation: aiInterpretation)
+            }
             .sheet(isPresented: $isAddingHighlight) {
                 HighlightEditorView(initialText: "", initialNote: "") { text, note in
                     saveHighlight(text: text, note: note)
@@ -248,6 +296,8 @@ struct ReaderView: View {
                 appState.recordRead(paper)
                 loadCachedInterpretation()
                 if let saved = paperNote?.body { noteText = saved }
+                isInReadLater = Store.isInReadLater(paperID: paper.id, in: modelContext)
+                readingProgressValue = ReadingProgress.progress(paperID: paper.id)
             }
             .confirmationDialog("选择解读引擎", isPresented: $isShowingEnginePicker, titleVisibility: .visible) {
                 ForEach(AIConfigStore.load().enabledEngines, id: \.self) { engine in
@@ -676,6 +726,67 @@ struct ReaderView: View {
             noteSaveMessage = "笔记已删除。"
         } else {
             noteSaveMessage = "笔记删除失败，请重试。"
+        }
+    }
+
+    // MARK: - 稍后读 + 阅读进度（2026-11-30，第三档 C 组）
+
+    /// 预计时间的文本来源：摘要 + 已缓存的全文（全文还没加载时
+    /// 只有摘要，估算只按摘要算；文案里的“（估算）”已写明边界）。
+    private var readingEstimateText: String {
+        var parts: [String] = []
+        if let abstract = paper.abstract, !abstract.isEmpty { parts.append(abstract) }
+        if let fullText = FullTextCache.load(paperID: paper.id)?.text,
+           !fullText.isEmpty { parts.append(fullText) }
+        return parts.joined(separator: "\n")
+    }
+
+    /// 工具栏“稍后读”开关：只写 `StoredReadLater` 队列，不碰
+    /// 收藏状态。来源记 `.today` 是兜底：Reader 不知道自己是
+    /// 从 Today 还是 Library 打开的；Today / Library 的行加入
+    /// 时传真实来源（见 ReadLaterView 与汇报里的接入代码）。
+    private func toggleReadLater() {
+        if isInReadLater {
+            if Store.removeFromReadLater(paperID: paper.id, in: modelContext) {
+                isInReadLater = false
+            } else {
+                noticeMessage = "移出稍后读失败，请重试。"
+            }
+        } else {
+            if Store.addToReadLater(paper, source: .today, in: modelContext) {
+                isInReadLater = true
+            } else {
+                noticeMessage = "加入稍后读失败，请重试。"
+            }
+        }
+    }
+
+    /// 记录一个进度里程碑。进度只增不减（往回滚时锚点重现不把
+    /// 进度写回去），每次写本地 UserDefaults；进度 ≥ 0.95 时
+    /// 标已读（`recordRead` 本身有“只减一次未读”的 guard，
+    /// 重复调用无害）。
+    private func recordReadingProgress(_ progress: Double) {
+        let next = max(readingProgressValue, ReadingProgress.clamped(progress))
+        let changed = next != readingProgressValue
+        readingProgressValue = next
+        if changed || next >= ReadingProgress.finishedThreshold {
+            ReadingProgress.save(paperID: paper.id, progress: next)
+        }
+        if next >= ReadingProgress.finishedThreshold {
+            appState.recordRead(paper)
+        }
+    }
+
+    /// 打开时滚回上次进度对应的锚点（不是精确到行的位置，见
+    /// `ReadingProgressAnchor` 的注释）。进度 ≤ 0.05 时不滚，
+    /// 留在顶部；`async` 等首屏布局完成后再滚。
+    private func restoreReadingPosition(proxy: ScrollViewProxy) {
+        let saved = ReadingProgress.progress(paperID: paper.id)
+        readingProgressValue = saved
+        guard saved > 0.05 else { return }
+        let anchor = ReadingProgressAnchor.anchor(for: saved)
+        DispatchQueue.main.async {
+            proxy.scrollTo(anchor.rawValue, anchor: .top)
         }
     }
 

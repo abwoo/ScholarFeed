@@ -102,5 +102,16 @@
 - 就这篇问答：`POST /ai/ask`，只根据本篇全文/摘要回答，答不出返回“这篇论文里没提到”；响应含 answer、quotes、basis、model。手动触发，后端无任何自动调用。
 - 图表单独看：`GET /papers/{id}/figures` 从全文 HTML 提 img/figure/table，Reader 里列出图/表，点一张全屏捏合缩放看；没有图表时写明，不编。
 - 测试：全量 `./run_tests.sh` **348 passed**（Backend 321 + EmailWorker 27），新增全文 25 + AI 全文问答 22 + Exa 搜索路由 4，全部 mock 网络，无真实 Exa/模型调用进测试。iOS 只做静态检查（43 个 Swift 文件括号平衡），未编译。
-- 未推：风险扫查轮正在同一棵树上改动（project.pbxproj/project.yml/Info.plist 等未提交），本轮代码与测试已做完、未提交、未推送；待风险轮推完、本地同步到最新 main 后再推本轮，不覆盖风险轮改动。
+- 未推：风险扫查轮正在同一棵树上改动（project.pbxproj/project.yml/Info.plist 等未提交），本轮代码与测试已做完、未提交、未推送；待风险轮推完、本地同步到最新 main 后再推本轮，不覆盖风险轮改动。（后注：风险轮收尾时已与本轮同一棵树提交推送，本地 d6debda、GitHub main 2b3d23cf，全量 358 通过，工作树干净。）
 - 诚实局限：开放 PDF 提文字当前休眠（requirements 里无 pypdf/pdfminer 等库，刻意不引入重依赖），PDF 正文实际走 Exa contents 兜底；全文 ≤12000 字复用高亮桥接，超长改普通 Text（UITextView 在 ScrollView 里算超长文本高度很慢）；全文与摘要高亮共用同一篇的列表，同一句话在两处出现时可能两处都着色。
+
+## 第二档 + 第三档能力（引用链 + 跨篇对比 + Zotero 双向 + Obsidian 导出 + 稍后读 + 阅读进度，2026-11-30；多设备同步用户明确不做）
+
+- 引用和参考文献：Reader 新增“引用”区（图表区之后），分“参考文献 / 被引”两栏。`GET /papers/{id}/references` 与 `GET /papers/{id}/cited_by`，数据走 Crossref 的 references（OpenAlex referenced_works 兜底）与 OpenAlex cited_by；OpenAlex 429 时指数退避（2/4/8/16 秒，Retry-After 优先，总等待上限 60 秒），失败返回 source_unavailable + 中文原因，不编引用；无 DOI 且无 OpenAlex id 时写未核实；成功结果内存 TTL 缓存 7 天、失败不缓存。点其中一篇先按 DOI 查库，库内有直接进 Reader，没有留原文链接。详见 `Documentation/citations-compare.md`。
+- 跨篇对比：Library 收藏列表点“选择”，选 2–5 篇点“对比”，开一张五列表（研究问题、方法、数据、结果、局限，行为各篇）。`POST /ai/compare`，走既有通用 AI 接口；每格带出处 quotes（必须逐字出自本篇文本，别篇 quote 与编造 quote 一律丢弃，该格写“未提及”）；同一组 paper id 的 SHA-256 作 comparison_id，后端内存缓存 7 天、iOS UserDefaults 缓存 7 天，重复请求不重复调模型。手动触发。详见 `Documentation/citations-compare.md`。
+- Zotero 双向：Library 新增“Zotero 同步”入口页。`GET /plugins/zotero/status`、`POST /plugins/zotero/pull`、`POST /plugins/zotero/push`，走已有 `Backend/plugins/zotero.py` 适配器。拉回按 collection/最近更新取条目，写进 Library 收藏并标来源 Zotero；推送把本地选中的论文（含标题/作者/年份/DOI/摘要）推到文库，笔记可推成子 note；冲突按 updated_at 最新者胜、平局归远端，冲突列表逐条提示、不静默覆盖。未接 Key 或未填 user ID 时 502 + 中文原因（去设置 → 插件 → Zotero 接 Key）。详见 `Documentation/zotero-obsidian.md`。
+- 笔记导出到 Obsidian：Reader ••• 菜单新增“导出到 Obsidian”。导出前确认 vault 与文件名（默认“论文标题-年份.md”，非法字符清洗、100 字符上限）；Markdown 含标题/作者/年份/DOI/原文链接/摘要/高亮列表（含笔记）/文章笔记/AI 解读六字段，缺失段落写“未提供”；走 obsidian://new 打开或新建笔记；未装 Obsidian、未填 vault、生成链接失败均给明确中文原因；导出内容里无 Key。详见 `Documentation/zotero-obsidian.md`。
+- 稍后读队列：新 SwiftData 模型 `StoredReadLater`（paperID 唯一、addedAt、来源 today/library），与收藏互不干扰（进队列不自动收藏，收藏也不进队列）。Reader 工具栏与论文行可加“稍后读”；Library 新增“稍后读”分区页（左滑移出队列或标为已读）；Today 顶部入口行显示队列篇数。队列持久化、重启后还在，只存本地。详见 `Documentation/readlater-progress.md`。
+- 阅读进度与预计时间：每篇按全文/摘要字数给预计时间（中文约 400 字/分钟、英文约 200 词/分钟，UI 上写明“约 X 分钟（估算）”）；进度按 paperID 存 UserDefaults（0–1 + 最后阅读时间），Reader 打开时用 5 个离散锚点滚回上次附近位置；进度 ≥0.95 标已读。进度只存本地，不上传、不进后端；多设备同步不做（用户明确）。详见 `Documentation/readlater-progress.md`。
+- 测试：全量 `./run_tests.sh` **424 passed**（358 + 新增 66：引用链 13 + 跨篇对比 14 + Zotero 同步与 Obsidian 导出 26 + 稍后读静态 13），全部 mock 网络，无真实 Crossref/OpenAlex/Zotero/模型调用进测试。另实测验证：sqlite 冒烟下新路由均已挂载——zotero/status 200 未连接中文原因、未知 DOI 引用 404、compare 1 篇 400。iOS 只做静态检查（50 个 Swift 文件括号平衡，剥离字符串/注释/多行字符串后计数），未在本机编译；7 个新 Swift 文件已注册进 pbxproj 的 app target（每文件 4 处引用：BuildFile、FileReference、分组、Sources 相），project.yml 用目录 glob，regenerate 时自动拾取。
+- 诚实局限：OpenAlex 在共享 IP 上曾 429，只能优雅降级、不能保证该源可用；Crossref 引用质量取决于出版社是否 deposit 结构化 reference，只有 unstructured 文本的条目原样保留、不解析作者/年份；对比与引用缓存后端是进程内存、重启即失（iOS 侧 UserDefaults 缓存 7 天可顶一层）；Zotero 拉回条目只有年份、publishedAt 留空不虚构日期，本地论文无编辑时间戳、本地改过笔记/高亮可能漏判冲突；阅读进度恢复是 5 个离散锚点的“附近”，不是精确到行，且一次会话内只增不减。
