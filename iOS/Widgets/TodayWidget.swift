@@ -7,8 +7,10 @@ import SwiftUI
 /// is no digest for today it says "暂无今日日报" instead of inventing papers
 /// or claiming a sync is pending.
 struct TodayWidgetProvider: TimelineProvider {
+    /// Placeholder (widget gallery only): the empty state, never fake
+    /// papers — the app ships blank and the widget must not invent a digest.
     func placeholder(in context: Context) -> TodayEntry {
-        TodayEntry(date: Date(), paperCount: 10, topTitle: "今日日报", isSample: true)
+        TodayEntry(date: Date(), paperCount: 0, topTitle: "暂无今日日报")
     }
 
     func getSnapshot(in context: Context, completion: @escaping (TodayEntry) -> Void) {
@@ -26,9 +28,9 @@ struct TodayWidgetProvider: TimelineProvider {
     private func entryFromSharedStore() -> TodayEntry {
         if let digest = SharedDigestStore.readToday() {
             return TodayEntry(date: digest.date, paperCount: digest.paperCount,
-                              topTitle: digest.topTitle, isSample: false)
+                              topTitle: digest.topTitle)
         }
-        return TodayEntry(date: Date(), paperCount: 0, topTitle: "暂无今日日报", isSample: false)
+        return TodayEntry(date: Date(), paperCount: 0, topTitle: "暂无今日日报")
     }
 }
 
@@ -36,7 +38,6 @@ struct TodayEntry: TimelineEntry {
     var date: Date
     var paperCount: Int
     var topTitle: String
-    var isSample: Bool
 }
 
 struct TodayWidgetView: View {
@@ -58,11 +59,6 @@ struct TodayWidgetView: View {
                 Text(entry.topTitle)
                     .font(.headline)
                     .lineLimit(2)
-            }
-            if entry.isSample {
-                Text("示例数据，非实时检索结果")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -12,8 +12,8 @@
 
 | # | 事项 | 需要什么 | 闭合条件 |
 |---|---|---|---|
-| 1 | iOS 编译 | Mac + Xcode 26（`cd iOS && xcodegen generate`，需先 `brew install xcodegen`） | `⌘R` 跑起来、`⌘U` 跑通 iOS 测试（4 组） |
-| 2 | iPhone 真机验证 | 真机 + 开发者账号（免费个人账号可先跑通调试） | 真机走查 Today → Feeds → Reader 全流程，确认 (14) |
+| 1 | iOS 编译 | Mac + Xcode 26（`cd iOS && xcodegen generate`，需先 `brew install xcodegen`） | `⌘R` 跑起来、`⌘U` 跑通 iOS 测试（4 组）。**用户已在 Mac 上编过（2026-11-30），编译无 bug**，9 处修复已合并进仓库（含 `ScholarFeed.xcodeproj`）；本轮改动后需重新编译一次 |
+| 2 | iPhone 真机验证 | 真机 + 开发者账号（免费个人账号可先跑通调试） | 真机走查 Today → Feeds → Reader 全流程，确认 (14)；**并复核本轮真机反馈修复**：空状态 → 导 OPML → 建分类/删订阅 → 点“值得精读”进 Reader → Library 四项点进详情 → 搜索保存/删除检索 |
 | 3 | `docker compose up` | 有 docker 的机器；`cp Infrastructure/.env.example Infrastructure/.env`（只填占位，不写真实 Key） | `docker compose up --build`，四服务（api / worker / postgres / redis）健康 |
 | 4 | 后端真实启动 + 建表懒加载验证 | 同 3；Postgres 就绪 | `curl localhost:8000/health` 200；`GET /feeds/` 200 且建表已由首次 DB 请求自动完成（`api/deps.py` 懒加载，只在 SQLite 上测过，Postgres 上须复核一次）；`seed_demo.py --write` 跑一次并核对入库 5 条 |
 | 5 | Celery beat 实跑 | 同 3；Redis 就绪 | beat 启动后 08:30 日报真实生成且 `Digest` 行入库；`poll_tier1` 每小时轮询有日志 |
@@ -61,6 +61,29 @@
 - PDF 后端流程：`ingestion/pdf_assets.py` 下载/缓存/元数据提取已验（arXiv 公开 PDF 2 篇，见 `Documentation/validation-pdf-backend.md`）；真机离线阅读仍留给用户。
 - 清理：`AISummaryProvenanceLabel.Basis` 整个删掉（`fullText` 已无调用方），label 改为无参固定显示；Starlette 的 httpx TestClient deprecation 警告已消除——根因是 starlette 1.10 优先用 `httpx2` 包，`requirements.txt` 加 `httpx2>=2.0,<3`，不是屏蔽警告；`pytest.ini` 显式设 `asyncio_default_fixture_loop_scope`；全量测试 **178 passed、0 warnings**。
 - iOS 云端可做部分：`Assets.xcassets` 已补（深墨蓝底 + 白色书签图标，18 张全尺寸）；Widget 已接 App Group 共享的今日日报，无数据时显示“暂无今日日报”，“尚未同步今日日报”文案全库清零。Swift 未编译，需用户在 Mac 上 Xcode 26 验证。
+
+## 4b. 用户真机反馈（2026-11-30）后端已修
+
+用户要求 App 完全空白交付：不要假数据、不要预设分类/检索。后端侧对应清理如下（测试见 `Backend/tests/test_blank_delivery.py`，新增 12 个；全量 **190 passed**，原 178 + 新增 12）。§2 未验证清单里没有与本项对应的条目（预设数据从未被列为“待验证”，而是直接修掉），故无项可移出；§1-4（`seed_demo.py --write` 入库 5 条）与 §1-5（`poll_tier1` 每小时轮询）两行描述仍成立，行为见下。
+
+- 日报上下限：`DIGEST_SIZE = (8, 12)` 已删，改为单一内部常量 `DIGEST_MAX_PAPERS = 12`（`Backend/intelligence/digest.py`）。下限 8 从未在任何地方生效（旧代码只取了 `[:12]`），不是行为变更；上限没有任何用户入口与配置项（`api/config.py`、日报路由均无尺寸参数）。2 篇的库出 2 篇日报，不补到 8 篇；15 篇只取前 12 篇。
+- 空库日报：`build_digest([])` 原先会写“今日无 Tier 1 重磅论文，以下为按相关度排序的最新论文。”（后面一篇没有），现明确写“今日暂无新论文。”，`paper_ids` 为空，不编论文；`generate_daily_digest` 空库仍持久化一行空日报（`paper_count` 0），`GET /digests/today` 可取、`papers` 为空。
+- 预设定时轮询已清：`poll_tier1`（beat 每小时）原来轮询内置 `TIER1_JOURNALS` 前 8 名并经 Crossref 入库——新鲜安装无订阅也会被写库；现只轮询该用户自己启用的 `SubscriptionSource`，空库时不拉取、不写库。`TIER1_JOURNALS` 常量已从 `Backend/ingestion/scheduler.py` 删除。`poll_tier2` 原默认 EEG/BCI 验证查询（`VALIDATION_VERTICAL_QUERIES`），现无默认查询：不传查询即不拉取（验证切口仍是测试集，手动验证时显式传查询）。任务名 `poll_tier1` / `poll_tier2` 保留（仅表示轮询节奏），来源一律来自用户订阅或显式参数。
+- `seed_demo.py` 默认仍是 dry-run（不传 `--write` 只打印、不写库）；`--write` 也不再写预设分类：5 个示例源 `category` 均为 NULL，分组只能由用户自建（`POST /feeds/collections`）或 OPML 导入产生。
+- 新增删除接口（此前后端只有增查、没有删除）：`DELETE /subscriptions/{id}`（整数 `db_id` 或 UUID 字符串均可；iOS 侧只有 UUID），删订阅及所属来源，库内论文与用户分组不动；`POST /feeds/collections` 自建分组（按名幂等）；`DELETE /feeds/collections/{uuid}` 删分组、组内订阅去分组保留（`category` 清空），分组从 `GET /feeds/collections` 真正消失。OPML 导入顺带修了空分组不持久化的问题：现按解析出的全部分类建组，空分组也保留；二次导入去重不变。
+- 复核确认无其他默认写库路径：`api/deps.py` 懒建表只建表、不写数据；`load_example_clusters()` 只在测试里调用，`classify()` 从不用它；`Uncategorized` 是未命中标记，不是预设分类；`ResearchInterest.min_relevance` 是用户自设的单条兴趣阈值，不是日报尺寸；Crossref 的 6–8 查询预算与 `max_enrich=8` 是内部限流/补全上限，不是用户可设的日报上下限。
+
+## 4c. 用户真机反馈（2026-11-30）iOS 已修（只做静态检查，需用户在 Mac 上重新编译 + 真机复核）
+
+用户在真机上装机后反馈：App 全是假数据、分类与检索不可自建、OPML 导入提示不支持、Library 点不进去。已按反馈逐项修完，用户 9 处 Xcode 修复已原样合并（见 iOS/README.md §验证状态）。
+
+- Today：设置里的日报上下限已删（`dailyDigestSize` 字段、`Stepper` 8–12、相关 `@AppStorage` 键全清）；`SampleData` 全部清空（6 预设分类、10 预设订阅、10 篇假论文、3 预设关键词簇均为 `[]`）；`AppState` 出厂三数组全空，`hasRealData` 改为真实数据判断；`refreshToday()` 只拉真实订阅，无订阅直接返回、不编数据；无数据时 Today 显示空状态 + 指引去 Feeds 导入 OPML/添加订阅；示例横幅组件已删。
+- Feeds：盾牌图标改为带文字的“检查订阅源”按钮（原来工具栏 `Label` 默认只显图标，用户看不懂），点后弹检查结果汇总；分类可新建/重命名/删除（删除时弹确认框选“订阅移到未分类”或“连同订阅一起删除”）；编辑模式加 `.onDelete` 删除订阅，滑动删除保留；删除/重命名/新建/暂停/排序全部写 SwiftData（`Store` 新增 `deleteSubscription` / `deleteCollection` / `renameCollection` / `updateSubscription` 等），重启不再复活；空分类也渲染（原来空分类 Section 不显示，新建的分类看不见也删不掉）；无订阅时空状态。
+- OPML 导入（根因两点都已修）：(a) `UTType(filenameExtension: "opml")` 在 iOS 上返回 nil，旧代码 fallback 到 `.xml`，Files 里真正的 `.opml` 文件被置灰选不上；现导入用 `[.data]` + 回调手动校验 `.opml`/`.xml` 扩展名；(b) 回调直接 `Data(contentsOf: url)`，未对 security-scoped URL 取访问权，真机沙箱外读取直接失败；现先 `startAccessingSecurityScopedResource()`、`defer` 配对释放；错误提示已具体化（非 OPML 文件、读取失败、空文件、XML 解析失败、0 条订阅分别给中文原因）。导出 `fileExporter` 与 `OPMLDocument` 同样修过。
+- 搜索：预设“常用检索”与写死“提示”已删（`KeywordClusterView` / `KeywordResultsView` 整个删掉）；改成用户自建/自删的“已保存的检索”，`@AppStorage("savedSearches")` 存字符串数组，出厂为空。
+- Library：收藏、离线 PDF、标签、阅读历史四项全部改为 `NavigationLink` 入口行 + 数量角标，各进详情列表，列表里的论文点进 Reader（`appState.selectedPaper` → `ContentView` 的 `.sheet(item:)`，链路已核对）；阅读历史按时间倒序，解析不到 `Paper` 的条目只显示标题与日期、不可点。
+- AddFeed：添加订阅后同时写 SwiftData（此前只改内存，重启会丢）；`FeedDetection.detect` 里对已清空的 `SampleData.keywordClusters` 的死循环已删。
+- 已知未做（范围外）：订阅更新频率 `updateFrequency` 仍只改内存——`StoredSubscription` 无此列，持久化需改数据模型做迁移；`StoredSubscription` 同样无 `websiteURL` / `unreadCount` / `lastCheckedAt` 列。
 
 ## 5. 抽测中发现的真实问题
 

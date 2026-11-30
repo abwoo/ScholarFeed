@@ -1,4 +1,10 @@
-"""Polling scheduler: Tier 1 daily, Tier 2 every other day, Tier 3 keyword-only.
+"""Polling scheduler: polls exactly the source specs it is given.
+
+Sources always come from the caller's input — the user's own
+subscriptions (scheduler.tasks.poll_tier1) or explicitly passed queries
+(scheduler.tasks.poll_tier2). There is no built-in journal list in this
+module: a previous TIER1_JOURNALS constant (20 preset journals) was
+removed 2026-11-30 so a fresh install polls nothing by default.
 
 Crossref budget (max 6-8 queries/run, 2-3 s gap) is shared via one RateLimiter; when it
 is exhausted the run falls back to PubMed / Europe PMC instead of hard retrying.
@@ -11,13 +17,6 @@ from adapters.base import RawItem
 from adapters.crossref.crossref_client import RateLimiter
 from adapters.registry import get_adapter
 from ingestion.dedup_preprocess import batch_dedup
-
-TIER1_JOURNALS = ["Nature", "Science", "Cell", "Neuron", "Nature Neuroscience",
-                  "Nature Biomedical Engineering", "Nature Machine Intelligence",
-                  "Nature Communications", "Science Advances", "Science Robotics",
-                  "PNAS", "eLife", "Current Biology", "Brain", "Nature Medicine",
-                  "Nature Methods", "Nature Reviews Neuroscience",
-                  "Trends in Cognitive Sciences", "Nature Reviews Psychology", "Cell Reports"]
 
 # Feeds whose content is already topic-scoped, so the strict title/abstract
 # keyword filter must not be re-applied to them (see ingestion.topic_filter).

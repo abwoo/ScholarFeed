@@ -13,6 +13,7 @@ import SwiftUI
 /// email; no ScholarFeed login, no stored third-party password.
 struct AddFeedView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var input = ""
@@ -85,6 +86,15 @@ struct AddFeedView: View {
         }
     }
 
+    /// Add a subscription and persist it: appending to AppState alone
+    /// loses the subscription on the next launch (Store is the source
+    /// of truth on restart). Upsert dedups on the stable id.
+    private func addSubscription(_ subscription: Subscription) {
+        guard !appState.subscriptions.contains(where: { $0.id == subscription.id }) else { return }
+        appState.subscriptions.append(subscription)
+        Store.upsertSubscriptions([subscription], in: modelContext)
+    }
+
     @ViewBuilder
     private func detectionRow(_ detection: FeedDetection) -> some View {
         switch detection {
@@ -96,7 +106,7 @@ struct AddFeedView: View {
                     // Stable id from the feed URL (same uuid5 as the
                     // backend), so adding the same feed twice dedups
                     // instead of creating a second subscription.
-                    appState.subscriptions.append(Subscription(id: Subscription.uuid(forFeedURL: url), title: url.host ?? url.absoluteString, feedURL: url, sourceType: .rss))
+                    addSubscription(Subscription(id: Subscription.uuid(forFeedURL: url), title: url.host ?? url.absoluteString, feedURL: url, sourceType: .rss))
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
@@ -108,7 +118,7 @@ struct AddFeedView: View {
                 Text("将通过 Crossref / 后端追踪该 DOI 的引用与版本，不直接拉取全文。")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("添加 DOI 追踪") {
-                    appState.subscriptions.append(Subscription(title: "DOI: \(doi)", sourceType: .crossref, feedStatus: .awaitingEmail))
+                    addSubscription(Subscription(title: "DOI: \(doi)", sourceType: .crossref, feedStatus: .awaitingEmail))
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
@@ -119,7 +129,7 @@ struct AddFeedView: View {
                 Text("将订阅该期刊的 TOC / RSS（以期刊官网提供的订阅源为准）。")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("添加期刊订阅") {
-                    appState.subscriptions.append(Subscription(title: name, sourceType: .toc))
+                    addSubscription(Subscription(title: name, sourceType: .toc))
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
@@ -131,7 +141,7 @@ struct AddFeedView: View {
                 Text("由后端按关键词检索 Crossref / PubMed / arXiv，每天随日报推送。")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("添加关键词订阅") {
-                    appState.subscriptions.append(Subscription(title: "关键词：\(keyword)", sourceType: .rss, feedStatus: .awaitingEmail))
+                    addSubscription(Subscription(title: "关键词：\(keyword)", sourceType: .rss, feedStatus: .awaitingEmail))
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
@@ -194,12 +204,9 @@ enum FeedDetection: Equatable, Sendable {
         if let journal = knownJournals.first(where: { $0.lowercased() == input.lowercased() }) {
             return .journal(journal)
         }
-        // 4. Keyword: match against the 8 clusters, else accept as a new keyword.
-        for cluster in SampleData.keywordClusters {
-            if cluster.keywords.contains(where: { $0.lowercased() == input.lowercased() }) {
-                return .keyword(input, cluster.name)
-            }
-        }
+        // 4. Keyword: any other text of 2+ characters is a new keyword
+        // subscription. There are no preset clusters to match against;
+        // the user's own saved searches live in SearchView.
         if input.count >= 2 {
             return .keyword(input, nil)
         }

@@ -122,3 +122,40 @@ def create_subscription(name: str, kind: str = "feed", user_id: int = 1, db: Ses
     db.commit()
     db.refresh(s)
     return subscription_to_dict(s)
+
+
+@router.delete("/{subscription_id}")
+def delete_subscription(subscription_id: str, user_id: int = 1, db: Session = Depends(get_db)):
+    """Delete one of the user's subscriptions, by integer ``db_id`` or by
+    its stable UUID string (the ``id`` the API returns; the iOS client
+    only holds the UUID). Its sources go with it (the
+    Subscription.sources relationship cascades delete-orphan); papers
+    already in the library are untouched, and the user's collections
+    are untouched — a group that loses its last feed simply reports
+    ``feed_count`` 0. 404 when the id belongs to nobody or to another
+    user. After a successful delete the subscription no longer appears
+    in GET /subscriptions/ or GET /feeds/.
+    """
+    from fastapi import HTTPException
+    target = None
+    ident = (subscription_id or "").strip()
+    if ident.isdigit():
+        target = (db.query(Subscription)
+                  .filter(Subscription.user_id == user_id,
+                          Subscription.id == int(ident)).first())
+    if target is None:
+        for s in db.query(Subscription).filter(Subscription.user_id == user_id).all():
+            if subscription_uuid(s.id) == ident:
+                target = s
+                break
+    if target is None:
+        raise HTTPException(status_code=404, detail="subscription not found")
+    # Read the return values first: after delete + commit the row is gone
+    # and its attributes can no longer be refreshed.
+    deleted_uuid = subscription_uuid(target.id)
+    deleted_db_id = target.id
+    deleted_title = target.name
+    db.delete(target)
+    db.commit()
+    return {"deleted": deleted_uuid, "db_id": deleted_db_id,
+            "title": deleted_title}

@@ -6,7 +6,10 @@ pre-installed. This script exists only so a new install can be smoke-tested
 with well-known public feeds. All 5 sources are free and public; none requires
 an institutional account, API key, or paid subscription.
 
-Demo sources (examples only — the user replaces them with their own):
+Demo sources (examples only — the user replaces them with their own).
+They carry NO preset category: even an explicit --write inserts them
+ungrouped (category NULL). Groups are created by the user (OPML import
+or POST /feeds/collections), never seeded.
   1. Nature — journal RSS (https://www.nature.com/nature.rss)
   2. Science — journal RSS (https://www.science.org/action/showFeed?type=etoc&feed=rss&jc=science)
   3. arXiv cs.AI — preprint API query (https://export.arxiv.org/api/query?search_query=cat:cs.AI)
@@ -22,11 +25,11 @@ from __future__ import annotations
 import argparse
 
 DEMO_SOURCES = [
-    ("Nature", "rss", "https://www.nature.com/nature.rss", "Journals"),
-    ("Science", "rss", "https://www.science.org/action/showFeed?type=etoc&feed=rss&jc=science", "Journals"),
-    ("arXiv cs.AI", "arxiv", "https://export.arxiv.org/api/query?search_query=cat:cs.AI", "Preprints"),
-    ("bioRxiv", "rss", "https://www.biorxiv.org/rss", "Preprints"),
-    ("PubMed: neuroscience", "pubmed", "neuroscience", "Databases"),
+    ("Nature", "rss", "https://www.nature.com/nature.rss"),
+    ("Science", "rss", "https://www.science.org/action/showFeed?type=etoc&feed=rss&jc=science"),
+    ("arXiv cs.AI", "arxiv", "https://export.arxiv.org/api/query?search_query=cat:cs.AI"),
+    ("bioRxiv", "rss", "https://www.biorxiv.org/rss"),
+    ("PubMed: neuroscience", "pubmed", "neuroscience"),
 ]
 
 
@@ -37,8 +40,8 @@ def main() -> int:
                    help="Actually insert the demo sources (default is dry-run).")
     args = p.parse_args()
     print("ScholarFeed demo seed — 5 public example sources (no personal data):")
-    for title, kind, source_id, category in DEMO_SOURCES:
-        print(f"  [{category}] {title} ({kind}): {source_id}")
+    for title, kind, source_id in DEMO_SOURCES:
+        print(f"  {title} ({kind}): {source_id}")
     if not args.write:
         print("dry-run: no DB writes (pass --write to insert)")
         return 0
@@ -52,9 +55,9 @@ def main() -> int:
         sub = Subscription(user_id=args.user_id, name="Demo sources", kind="feed")
         db.add(sub)
         db.flush()
-        for title, kind, source_id, category in DEMO_SOURCES:
+        for title, kind, source_id in DEMO_SOURCES:
             db.add(SubscriptionSource(subscription_id=sub.id, source_type=kind,
-                                      source_id=source_id, category=category))
+                                      source_id=source_id, category=None))
         db.commit()
         print(f"inserted subscription {sub.id} with {len(DEMO_SOURCES)} demo sources")
     finally:

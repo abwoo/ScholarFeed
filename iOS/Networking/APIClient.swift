@@ -44,7 +44,7 @@ actor APIClient {
         self.decoder = decoder
     }
 
-    var isConfigured: Bool { baseURL != nil }
+    nonisolated var isConfigured: Bool { baseURL != nil }
 
     enum APIError: Error, LocalizedError {
         case notConfigured

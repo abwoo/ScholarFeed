@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftData
 
 /// Root view: four tabs — Today, Feeds, Search, Library — plus a sheet
 /// reader and the Add Feed flow. Settings is reached from Today's toolbar

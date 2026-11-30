@@ -18,7 +18,7 @@ ScholarFeed 是给所有人用的通用产品：**出厂空状态，不预置任
 
 ## 验证路线
 
-架构保持通用、默认保持空状态，**以 EEG/BCI 为首个验证切口（validation vertical），验证通过后再扩到全学科**。切口只是验证用的测试集，不是产品默认值：用 EEG/BCI 方向的订阅源跑通订阅、去重、日报全流程（订阅 → 聚合 → 阅读 → 日报），验证通过后把同一套流程推广到其他学科。不要把切口写成默认分类、默认订阅或默认示例；界面示例保持跨学科通用。
+架构保持通用、默认保持空状态，**以 EEG/BCI 为首个验证切口（validation vertical），验证通过后再扩到全学科**。切口只是验证用的测试集，不是产品默认值：用 EEG/BCI 方向的订阅源跑通订阅、去重、日报全流程（订阅 → 聚合 → 阅读 → 日报），验证通过后把同一套流程推广到其他学科。不要把切口写成默认分类、默认订阅或默认示例；界面不设任何示例（2026-11-30 真机反馈轮已清空全部示例数据，出厂完全空白）。
 
 ## 目录结构
 
@@ -43,7 +43,7 @@ scholarfeed/
 │   ├── api/                   # 入口与路由（裸路由 + /api/v1 双挂）
 │   ├── adapters/              # RSS / arXiv / PubMed / Crossref / OpenAlex / Europe PMC / …
 │   ├── ingestion/ normalization/ deduplication/ enrichment/ search/ intelligence/
-│   ├── scheduler/             # Celery：日报 08:30 Asia/Shanghai、Tier 1 轮询
+│   ├── scheduler/             # Celery：日报 08:30 Asia/Shanghai、订阅轮询（只轮询用户订阅，无内置源）
 │   ├── notifications/         # APNs（占位，未配置）
 │   ├── seeds/                 # 演示导入 seed_demo.py（5 条公开源，默认 dry-run）
 │   ├── tests/                 # pytest 106 个测试 + README

@@ -5,6 +5,8 @@ import SwiftData
 /// Single source of truth for in-memory UI state.
 /// Persisted data lives in SwiftData (see Persistence/Store.swift);
 /// this object only holds session state, settings and the current feed.
+/// 出厂空白：todayPapers、collections、subscriptions 初始值一律为空，
+/// 无示例数据；只有用户添加订阅/导入 OPML 或真实拉取成功后才有内容。
 @Observable
 final class AppState {
     // MARK: - Navigation
@@ -34,32 +36,28 @@ final class AppState {
     /// dropped. The toggle lives in Settings and is honoured by TodayView.
     var aiFilteringEnabled: Bool = false
 
-    /// Daily digest size (default): 8-12 papers/day.
-    var dailyDigestSize: Int = 10
-
-    /// Show the sample-data banner. Sample data is only ever used when there
-    /// is no real feed data yet; it is always labelled as such.
-    var useSampleDataUntilRealDataArrives: Bool = true
-
     // MARK: - Session data
 
-    var todayPapers: [Paper] = SampleData.todayPapers
-    var collections: [Collection] = SampleData.collections
-    var subscriptions: [Subscription] = SampleData.subscriptions
+    var todayPapers: [Paper] = []
+    var collections: [Collection] = []
+    var subscriptions: [Subscription] = []
     var savedPapers: [Paper] = []
     var readingHistory: [ReadingHistoryEntry] = []
     var downloadedPaperIDs: Set<String> = []
     var isRefreshing = false
     var lastRefreshDate: Date?
 
-    var hasRealData: Bool { lastRefreshDate != nil }
+    /// 真实数据判断：有真实论文，或至少有用户添加的订阅。
+    /// 不再用 lastRefreshDate == nil 当假数据标志——一次空拉取
+    /// 不应把空白伪装成已有数据，也不应把有订阅无论文说成无数据。
+    var hasRealData: Bool { !todayPapers.isEmpty || !subscriptions.isEmpty }
 
     // MARK: - Actions
 
     /// App Group shared by the main app and the Share Extension (see
     /// Extensions/ShareExtension/ShareViewController.swift, which writes
-    /// `pendingSharedURL` there). The group id is the existing one -- do
-    /// not invent another; it must be enabled for both targets in Xcode
+    /// `pendingSharedURL` there). The group id is the existing one --
+    /// do not invent another; it must be enabled for both targets in Xcode
     /// under Signing & Capabilities > App Groups.
     static let appGroupID = "group.com.abwoo.scholarfeed"
 
@@ -85,12 +83,11 @@ final class AppState {
         pendingSharedURL = nil
     }
 
-    /// Launch restore (2026-11-30): replace the sample-data library with
+    /// Launch restore (2026-11-30): replace the empty library with
     /// the persisted one (OPML import) when there is one. Without this,
     /// an import vanished on the next launch even though the rows were in
-    /// SwiftData — AppState started from SampleData every time. No-op
-    /// when nothing was ever imported, so first launch still shows the
-    /// labelled sample data.
+    /// SwiftData. No-op when nothing was ever imported, so first launch
+    /// stays empty — no fallback to sample data (there is none any more).
     @MainActor
     func restorePersistedLibrary(in context: ModelContext) {
         guard let library = Store.loadLibrary(in: context) else { return }
@@ -98,27 +95,50 @@ final class AppState {
         subscriptions = library.subscriptions
     }
 
+    /// Refresh from real subscriptions only. Never invents papers.
+    /// 无订阅时直接返回，保持空白；后端已配置时走 APIClient.fetchToday()，
+    /// 否则本地 RSS 直拉各订阅的 feedURL；拉不到（失败或全部为空）就
+    /// 保持现有内容——出厂为空即保持空，不编数据，不伪造刷新时间。
     @MainActor
     func refreshToday() async {
         guard !isRefreshing else { return }
+        guard !subscriptions.isEmpty else { return }
         isRefreshing = true
         defer { isRefreshing = false }
-        // Real implementation: APIClient.fetchToday() when backendBaseURL is
-        // set, otherwise RSSClient pulls the subscribed feeds directly.
-        // Until the backend exists, this keeps the labelled sample data and
-        // records that no live refresh has happened yet.
-        try? await Task.sleep(for: .seconds(1))
-        lastRefreshDate = Date()
-        publishTodayDigest()
+        if !backendBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            do {
+                let digest = try await APIClient(baseURLString: backendBaseURL).fetchToday()
+                todayPapers = digest.papers
+                lastRefreshDate = Date()
+                publishTodayDigest()
+            } catch {
+                // 拉不到就保持现有内容，不编数据。
+            }
+            return
+        }
+        let client = RSSClient()
+        var all: [Paper] = []
+        for subscription in subscriptions {
+            let result = await client.fetchFeed(subscription)
+            all.append(contentsOf: result.papers)
+        }
+        let fetched = Deduplication.deduplicate(all)
+            .sorted(by: { ($0.publishedAt ?? .distantPast) > ($1.publishedAt ?? .distantPast) })
+        // 只在拉到真实论文时替换；一次全部拉空不清空已有真实论文，
+        // 避免网络失败把日报抹掉；出厂为空时仍保持空。
+        if !fetched.isEmpty {
+            todayPapers = fetched
+            lastRefreshDate = Date()
+            publishTodayDigest()
+        }
     }
 
     /// Publish today's digest to the App Group store the Today widget reads
-    /// (see Core/SharedDigestStore). Guarded: sample data is never
-    /// published — while todayPapers are still the labelled sample set,
-    /// the widget keeps showing "暂无今日日报". Once a real fetch replaces
-    /// the sample papers, the next refresh publishes automatically.
+    /// (see Core/SharedDigestStore). Guarded: nothing is published while
+    /// there are no real papers — the widget keeps showing "暂无今日日报".
+    /// 日报篇数由实际拉到的论文数决定，不设上下限。
     func publishTodayDigest() {
-        guard todayPapers != SampleData.todayPapers,
+        guard !todayPapers.isEmpty,
               let top = todayPapers.first else { return }
         SharedDigestStore.publish(paperCount: todayPapers.count, topTitle: top.title)
     }

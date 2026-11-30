@@ -60,7 +60,7 @@
 2. **归一化**：`normalization/normalize.py` 把各源 RawItem 转为统一 Paper 字段；`ingestion/dedup_preprocess.py` 做入库前去重。
 3. **去重**：`deduplication/dedup.py` —— DOI / PMID / arXiv ID 精确去重 + 标题相似度（rapidfuzz）；跨来源同一工作以 `PaperVersion` 关联。
 4. **富化**：`enrichment/enrich.py` 用 Crossref / OpenAlex 补全元数据。
-5. **评分与日报**：`intelligence/relevance.py`（关键词簇加权相关度）、`classification.py`、`digest.py`（默认每天 08:30，`scheduler/tasks.py:generate_daily_digest`；周一窗口 72 小时、其余 24 小时）。**注意：日报取数尚未接线**（见 `Documentation/known-limitations.md`），目前任务返回空论文列表的日报结构。
+5. **评分与日报**：`intelligence/relevance.py`（关键词簇加权相关度）、`classification.py`、`digest.py`（默认每天 08:30，`scheduler/tasks.py:generate_daily_digest`；周一窗口 72 小时、其余 24 小时）。日报取数已接线（A 组 2026-11-30）：从库内论文取数并持久化 `Digest` 行，空库出空日报；日报篇数由实际拉到数决定，无上下限（`DIGEST_SIZE = (8, 12)` 已删，见 `Documentation/known-limitations.md` §4b）。
 6. **检索**：`search/search.py` —— Postgres FTS + pgvector 语义检索（无 embedding 时回落 FTS）。
 7. **推送**：`notifications/apns.py` 目前是占位，调用即抛 `APNsNotConfigured`；需 Apple 开发者账号的 .p8 密钥后才实现。
 
@@ -69,8 +69,8 @@
 | 任务 | 节奏 | 说明 |
 |---|---|---|
 | `generate_daily_digest` | 每天 08:30（默认） | 日报；周一补周末 72 小时 |
-| `poll_tier1` | 每小时 | 顶级期刊前 8 名走 Crossref；**Crossref 每期预算 6–8 查询、间隔 2–3 秒，遇 429 指数退避后改 PubMed / Europe PMC** |
-| `poll_tier2` | （按需触发） | PubMed + Europe PMC 查询 |
+| `poll_tier1` | 每小时 | 只轮询用户自己启用的 `SubscriptionSource`（2026-11-30 真机反馈轮已清掉内置 `TIER1_JOURNALS` 前 8 名；空库不拉取、不写库）；**Crossref 每期预算 6–8 查询、间隔 2–3 秒，遇 429 指数退避后改 PubMed / Europe PMC** |
+| `poll_tier2` | （按需触发） | PubMed + Europe PMC 查询（无默认查询，不传查询即不拉取） |
 | `check_feed_health` | 按需 | 对单个 URL 做健康检查（见 `adapters/rss/health.py`） |
 
 OpenAlex 共享额度不稳，**不作主源**。Scopus / WoS 需机构授权，未验证。CNKI 无公开接口，不写假接口。

@@ -1,7 +1,12 @@
 """Celery tasks: scheduled fetching + daily 08:30 Asia/Shanghai digest.
 
-Top-tier journals polled daily/hourly; second-tier journals every other day (beat toggles by
-day-of-year parity); Tier 3 keyword-only. Crossref budget is shared per run.
+Polling is subscription-driven: the scheduled tasks only ever poll what
+the user themselves subscribed to. There is no built-in journal list
+and no built-in example query set — a fresh install with no
+subscriptions polls nothing and writes nothing (blank delivery,
+2026-11-30). The Tier-1 / Tier-2 names survive only as cadence labels
+(hourly / on-demand); the sources always come from the user's own
+SubscriptionSource rows.
 """
 from __future__ import annotations
 
@@ -44,38 +49,52 @@ def _persist_feed_health(source_id: str, status: str, http_status: int | None,
 
 
 @celery_app.task(name="scheduler.tasks.poll_tier1")
-def poll_tier1() -> dict:
-    from ingestion.scheduler import TIER1_JOURNALS, poll_sources
-    specs = [{"source_type": "crossref", "source_id": j} for j in TIER1_JOURNALS[:8]]
-    # Crossref budget is 6-8 queries/run: Tier 1 journal names are batched as queries;
-    # remaining journals are covered by keyword queries + PubMed/Europe PMC fallback.
-    # Polling now persists: fetched items are written to the library
-    # (ingestion/writer.py) when the DB is reachable; a DB failure leaves
-    # the poll report intact and only drops persistence.
+def poll_tier1(user_id: int = 1) -> dict:
+    """Hourly poll (Tier-1 cadence) of the user's OWN subscriptions only.
+
+    Specs are built from this user's enabled SubscriptionSource rows —
+    never from a built-in journal list. A fresh install with no
+    subscriptions polls nothing and writes nothing. Polling still
+    persists: fetched items are written to the library
+    (ingestion/writer.py) when the DB is reachable; a DB failure leaves
+    the poll report intact and only drops persistence.
+    """
+    from ingestion.scheduler import poll_sources
+    from models import Subscription, SubscriptionSource
+    # Crossref budget is 6-8 queries/run: when the user has more sources
+    # than that, the shared RateLimiter + PubMed/Europe PMC fallback in
+    # poll_sources absorbs the overflow instead of hard retrying.
     db = None
     try:
         db = _get_session()
     except Exception:  # noqa: BLE001 - DB unavailable: poll read-only
         db = None
     try:
+        specs: list[dict] = []
+        if db is not None:
+            rows = (db.query(SubscriptionSource)
+                    .join(Subscription,
+                          SubscriptionSource.subscription_id == Subscription.id)
+                    .filter(Subscription.user_id == user_id,
+                            Subscription.enabled == True)  # noqa: E712
+                    .order_by(SubscriptionSource.id).all())
+            specs = [{"source_type": r.source_type.value, "source_id": r.source_id}
+                     for r in rows]
         return poll_sources(specs, db=db)
     finally:
         if db is not None:
             db.close()
 
 
-# Validation-vertical example queries (EEG/BCI — see README §验证路线).
-# These are dev/validation examples only, NOT pre-installed user subscriptions:
-# production polling reads the user's own subscriptions instead of any
-# built-in query. Pass explicit `queries` to poll anything else.
-VALIDATION_VERTICAL_QUERIES = [
-    {"source_type": "pubmed", "source_id": "EEG brain-computer interface"},
-    {"source_type": "europe_pmc", "source_id": "TITLE:EEG OR TITLE:BCI"},
-]
-
-
 @celery_app.task(name="scheduler.tasks.poll_tier2")
 def poll_tier2(queries: list[dict] | None = None) -> dict:
+    """On-demand poll of explicitly passed queries only.
+
+    No default query set: called with no queries it polls nothing and
+    writes nothing. (Previously the default was a built-in EEG/BCI
+    validation query set; the validation vertical is a test set, not a
+    product default, so it must be passed explicitly when needed.)
+    """
     from ingestion.scheduler import poll_sources
     db = None
     try:
@@ -83,7 +102,7 @@ def poll_tier2(queries: list[dict] | None = None) -> dict:
     except Exception:  # noqa: BLE001 - DB unavailable: poll read-only
         db = None
     try:
-        return poll_sources(queries if queries is not None else VALIDATION_VERTICAL_QUERIES, db=db)
+        return poll_sources(queries or [], db=db)
     finally:
         if db is not None:
             db.close()

@@ -1,4 +1,9 @@
-"""Daily digest generation: 8-12 papers by relevance, top 3 get full deep-dives.
+"""Daily digest generation: up to 12 papers by relevance, top 3 get full deep-dives.
+
+The cap is an internal constant, not a user setting and not a config
+value: there is no minimum (a library with 2 papers yields a 2-paper
+digest, never padding) and no per-user size option. An empty library
+yields an explicitly empty digest, never invented papers.
 
 Deep-dive contract: research question + logic chain, methods deep-dive,
 open resources (only what the paper actually provides — else '未提供', never invent a
@@ -11,7 +16,10 @@ import datetime as dt
 from intelligence.relevance import rank_papers
 
 TOP_N_FULL = 3
-DIGEST_SIZE = (8, 12)
+# Internal cap only (was DIGEST_SIZE = (8, 12); the "min 8" was never
+# enforced anywhere — build_digest just took the top 12 — so the tuple
+# is replaced by the single real bound. No user/config surface sets it.
+DIGEST_MAX_PAPERS = 12
 
 
 def build_digest(papers: list[dict], date: dt.date, user_timezone: str = "Asia/Shanghai",
@@ -24,12 +32,18 @@ def build_digest(papers: list[dict], date: dt.date, user_timezone: str = "Asia/S
     `now` is the reference time for undated papers; defaults to the clock.
     """
     ranked = rank_papers(papers, now=now)
-    selected = ranked[:DIGEST_SIZE[1]]
+    selected = ranked[:DIGEST_MAX_PAPERS]
     top = selected[:TOP_N_FULL]
     lines = [f"# ScholarFeed 日报 — {date.isoformat()}（{user_timezone} 08:30）", ""]
-    if not any(p.get("journal_tier") == 1 for p in selected):
-        lines.append("今日无 Tier 1 重磅论文，以下为按相关度排序的最新论文。")
+    if not selected:
+        # Empty library / empty window: say so explicitly. Never imply
+        # papers follow, and never invent any.
+        lines.append("今日暂无新论文。")
         lines.append("")
+    else:
+        if not any(p.get("journal_tier") == 1 for p in selected):
+            lines.append("今日无 Tier 1 重磅论文，以下为按相关度排序的最新论文。")
+            lines.append("")
     for i, p in enumerate(selected, 1):
         deep = i <= TOP_N_FULL
         lines.append(f"## {i}. {p.get('title')}")

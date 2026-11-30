@@ -5,7 +5,7 @@ import Security
 /// credentials (e.g. a Zotero API key, if the user configures one).
 /// Tokens never live in UserDefaults, in code, or in SwiftData.
 /// This is a thin wrapper over SecItem — no third-party dependency.
-final class KeychainHelper {
+final class KeychainHelper: Sendable {
     static let shared = KeychainHelper()
     private init() {}
 

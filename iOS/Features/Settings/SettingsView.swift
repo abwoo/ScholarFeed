@@ -1,15 +1,15 @@
 import SwiftUI
 
-/// Settings: backend, AI filtering, digest size, account help.
+/// Settings: backend, AI filtering, account help.
 /// AI filtering defaults OFF and is never silent: when on, TodayView shows
 /// a note that filtering is active; filtered-out papers are never deleted,
 /// they stay visible under Feeds.
+/// 日报篇数不设上下限，由实际拉到的论文数决定，故此处无日报篇数设置。
 struct SettingsView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     @AppStorage("scholarfeed.backendBaseURL") private var storedBackendURL = ""
     @AppStorage("scholarfeed.aiFilteringEnabled") private var storedAIFiltering = false
-    @AppStorage("scholarfeed.dailyDigestSize") private var storedDigestSize = 10
     @State private var backendToken = ""
     @State private var tokenMessage: String?
 
@@ -32,12 +32,6 @@ struct SettingsView: View {
                     }
                     if let tokenMessage { Text(tokenMessage).font(.caption).foregroundStyle(.secondary) }
                     Text("未配置后端时，应用以本地 RSS 直拉模式工作。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Section("日报") {
-                    Stepper("每天 \(storedDigestSize) 篇", value: $storedDigestSize, in: 8...12)
-                    Text("按文献监控方案：每天 8–12 篇，前 3 篇值得精读。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -71,11 +65,9 @@ struct SettingsView: View {
             .onAppear {
                 storedBackendURL = appState.backendBaseURL
                 storedAIFiltering = appState.aiFilteringEnabled
-                storedDigestSize = appState.dailyDigestSize
             }
             .onChange(of: storedBackendURL) { _, newValue in appState.backendBaseURL = newValue }
             .onChange(of: storedAIFiltering) { _, newValue in appState.aiFilteringEnabled = newValue }
-            .onChange(of: storedDigestSize) { _, newValue in appState.dailyDigestSize = newValue }
         }
     }
 }

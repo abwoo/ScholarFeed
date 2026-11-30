@@ -1,7 +1,10 @@
 import SwiftUI
 
-/// Today: the daily digest, 8-12 papers, first 3 marked "worth a deep read".
-/// The deep-dive 3 get full treatment (logic chain,
+/// Today: the daily digest from the user's real subscriptions.
+/// No sample data: empty until the user adds subscriptions or imports
+/// OPML and a real refresh returns papers. The digest size is however
+/// many papers the real fetch returned; the first 3 are marked
+/// "worth a deep read". The deep-dive 3 get full treatment (logic chain,
 /// methods, open resources) in the Reader; the rest get a compact summary.
 /// AI filtering can be switched off in Settings; when off, nothing is
 /// silently removed from this list.
@@ -20,39 +23,56 @@ struct TodayView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: SFSpacing.sectionGap) {
-                    if !appState.hasRealData {
-                        SampleDataBanner()
+            Group {
+                if appState.todayPapers.isEmpty {
+                ContentUnavailableView {
+                    Label("暂无今日论文", systemImage: "doc.text.magnifyingglass")
+                } description: {
+                    Text("还没有真实论文。去 Feeds 导入 OPML 或添加订阅，刷新后这里会显示真实论文。")
+                } actions: {
+                    Button("去 Feeds 添加订阅") {
+                        appState.selectedTab = .feeds
                     }
-                    SectionHeaderView(
-                        title: "Today",
-                        subtitle: todaySubtitle
-                    )
-                    if !digest.deepDivePapers.isEmpty {
-                        VStack(alignment: .leading, spacing: SFSpacing.itemGap) {
-                            Text("值得精读")
-                                .font(.headline)
-                            ForEach(digest.deepDivePapers) { paper in
-                                Button { appState.selectedPaper = paper } label: {
-                                    PaperRowView(paper: paper, isDeepDive: true, isSaved: appState.isSaved(paper))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: SFSpacing.itemGap) {
-                        Text("其余")
-                            .font(.headline)
-                        ForEach(digest.remainingPapers) { paper in
-                            Button { appState.selectedPaper = paper } label: {
-                                PaperRowView(paper: paper, isSaved: appState.isSaved(paper))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                    .buttonStyle(.borderedProminent)
                 }
-                .padding()
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: SFSpacing.sectionGap) {
+                        SectionHeaderView(
+                            title: "Today",
+                            subtitle: todaySubtitle
+                        )
+                        if !digest.deepDivePapers.isEmpty {
+                            VStack(alignment: .leading, spacing: SFSpacing.itemGap) {
+                                Text("值得精读")
+                                    .font(.headline)
+                                ForEach(digest.deepDivePapers) { paper in
+                                    Button { appState.selectedPaper = paper } label: {
+                                        PaperRowView(paper: paper, isDeepDive: true, isSaved: appState.isSaved(paper))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        if !digest.remainingPapers.isEmpty {
+                            VStack(alignment: .leading, spacing: SFSpacing.itemGap) {
+                                Text("其余")
+                                    .font(.headline)
+                                ForEach(digest.remainingPapers) { paper in
+                                    Button { appState.selectedPaper = paper } label: {
+                                        PaperRowView(paper: paper, isSaved: appState.isSaved(paper))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                    .padding()
+                }
+                .refreshable {
+                    await appState.refreshToday()
+                }
+                }
             }
             .navigationTitle("Today")
             .toolbar {
@@ -67,9 +87,6 @@ struct TodayView: View {
                     }
                 }
             }
-            .refreshable {
-                await appState.refreshToday()
-            }
             .sheet(isPresented: $isShowingSettings) {
                 SettingsView()
             }
@@ -83,7 +100,7 @@ struct TodayView: View {
         let count = digest.papers.count
         let base = "\(formatter.string(from: digest.date)) · \(count) 篇"
         if appState.hasRealData, let last = appState.lastRefreshDate {
-            return base + " · 更新于 \(last, style: .time)"
+            return base + " · 更新于 \(last.formatted(date: .omitted, time: .shortened))"
         }
         return base
     }

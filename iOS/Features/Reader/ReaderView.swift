@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftData
 import PDFKit
-import Translation
+@preconcurrency import Translation
 
 /// Reader: title, authors, abstract, DOI, date, journal, keywords, PDF,
 /// highlights & notes, offline download, translation, BibTeX/RIS export,
@@ -30,6 +30,7 @@ struct ReaderView: View {
     @State private var translatedAbstract: String?
     @State private var translationError: String?
     @State private var isTranslating = false
+    @State private var translationConfig: TranslationSession.Configuration?
     @State private var paperSummary: PaperSummary?
     @State private var isLoadingSummary = false
     @State private var summaryError: String?
@@ -78,6 +79,27 @@ struct ReaderView: View {
             }
             .onAppear { appState.recordRead(paper) }
             .task { await loadSummary() }
+            .translationTask(translationConfig) { session in
+                let textToTranslate = await MainActor.run { () -> String? in
+                    guard let abstract = paper.abstract, !abstract.isEmpty else { return nil }
+                    isTranslating = true
+                    translationError = nil
+                    return abstract
+                }
+                guard let textToTranslate else { return }
+                do {
+                    let response = try await session.translate(textToTranslate)
+                    await MainActor.run {
+                        translatedAbstract = response.targetText
+                        isTranslating = false
+                    }
+                } catch {
+                    await MainActor.run {
+                        translationError = "翻译失败：\(error.localizedDescription)。可选中摘要后使用系统翻译。"
+                        isTranslating = false
+                    }
+                }
+            }
         }
     }
 
@@ -116,7 +138,7 @@ struct ReaderView: View {
                 Text(translationError).font(.caption).foregroundStyle(.secondary)
             }
             Button {
-                Task { await translateAbstract(abstract) }
+                triggerTranslation()
             } label: {
                 Label(isTranslating ? "翻译中…" : "翻译摘要（英 → 中）", systemImage: "translate")
             }
@@ -315,20 +337,14 @@ struct ReaderView: View {
         isAddingHighlight = false
     }
 
-    private func translateAbstract(_ abstract: String) async {
-        isTranslating = true
-        defer { isTranslating = false }
-        translationError = nil
-        do {
-            let configuration = TranslationSession.Configuration(
-                source: Locale(identifier: "en"),
-                target: Locale(identifier: "zh-Hans")
+    private func triggerTranslation() {
+        if translationConfig == nil {
+            translationConfig = TranslationSession.Configuration(
+                source: Locale.Language(identifier: "en"),
+                target: Locale.Language(identifier: "zh-Hans")
             )
-            let session = TranslationSession(configuration: configuration)
-            let response = try await session.translate(abstract)
-            translatedAbstract = response.targetText
-        } catch {
-            translationError = "翻译失败：\(error.localizedDescription)。可选中摘要后使用系统翻译。"
+        } else {
+            translationConfig?.invalidate()
         }
     }
 }

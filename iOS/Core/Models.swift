@@ -167,8 +167,8 @@ enum UpdateFrequency: String, Codable, CaseIterable, Sendable {
     var displayName: String { rawValue }
 }
 
-/// A user grouping of subscriptions. The six OPML categories ship as the
-/// default collections (see SampleData.collections).
+/// A user grouping of subscriptions. Created by the user or imported
+/// from their own OPML file; the app ships with no collections.
 struct Collection: Identifiable, Codable, Hashable, Sendable {
     var id: UUID
     var name: String            // e.g. "01 Core top journals"

@@ -4,8 +4,13 @@ import SwiftUI
 /// (today's digest + saved papers), ranked title > authors/journal >
 /// abstract > keywords. No network search is faked: when the backend is
 /// configured, the same query is also sent to /api/v1/search.
+///
+/// Saved searches are user-added only: nothing is pre-seeded. They are
+/// stored as a plain string array in UserDefaults (@AppStorage), so the
+/// list starts empty on a fresh install.
 struct SearchView: View {
     @Environment(AppState.self) private var appState
+    @AppStorage("savedSearches") private var savedSearches: [String] = []
     @State private var query = ""
     @State private var backendResults: [Paper] = []
     @State private var backendError: String?
@@ -18,46 +23,65 @@ struct SearchView: View {
         SearchEngine.search(query, in: corpus)
     }
 
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var isQuerySaved: Bool {
+        !trimmedQuery.isEmpty && savedSearches.contains(trimmedQuery)
+    }
+
     var body: some View {
         NavigationStack {
             List {
                 if query.isEmpty {
-                    Section("常用检索") {
-                        ForEach(SampleData.keywordClusters) { cluster in
-                            NavigationLink(cluster.name) {
-                                KeywordClusterView(cluster: cluster)
+                    Section("已保存的检索") {
+                        if savedSearches.isEmpty {
+                            Text("还没有已保存的检索，在上方搜索后保存。")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(savedSearches, id: \.self) { term in
+                                NavigationLink(term) {
+                                    SavedSearchResultsView(term: term)
+                                }
                             }
+                            .onDelete(perform: deleteSavedSearches)
                         }
                     }
-                    Section("提示") {
-                        Text("支持标题、作者、期刊、摘要与关键词检索。")
-                            .foregroundStyle(.secondary)
-                    }
-                } else if localResults.isEmpty && backendResults.isEmpty {
-                    ContentUnavailableView.search(text: query)
                 } else {
-                    Section("本地结果") {
-                        ForEach(localResults) { scored in
-                            Button { appState.selectedPaper = scored.paper } label: {
-                                PaperRowView(paper: scored.paper, isSaved: appState.isSaved(scored.paper))
+                    if !isQuerySaved {
+                        Section {
+                            Button { saveCurrentQuery() } label: {
+                                Label("保存此检索", systemImage: "bookmark")
                             }
-                            .buttonStyle(.plain)
-                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                            .listRowBackground(Color.clear)
                         }
                     }
-                    if !backendResults.isEmpty {
-                        Section("后端结果") {
-                            ForEach(backendResults) { paper in
-                                Button { appState.selectedPaper = paper } label: {
-                                    PaperRowView(paper: paper, isSaved: appState.isSaved(paper))
+                    if localResults.isEmpty && backendResults.isEmpty {
+                        ContentUnavailableView.search(text: query)
+                    } else {
+                        Section("本地结果") {
+                            ForEach(localResults) { scored in
+                                Button { appState.selectedPaper = scored.paper } label: {
+                                    PaperRowView(paper: scored.paper, isSaved: appState.isSaved(scored.paper))
                                 }
                                 .buttonStyle(.plain)
+                                .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                                .listRowBackground(Color.clear)
                             }
                         }
-                    }
-                    if let backendError {
-                        Section { Text(backendError).foregroundStyle(.secondary) }
+                        if !backendResults.isEmpty {
+                            Section("后端结果") {
+                                ForEach(backendResults) { paper in
+                                    Button { appState.selectedPaper = paper } label: {
+                                        PaperRowView(paper: paper, isSaved: appState.isSaved(paper))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        if let backendError {
+                            Section { Text(backendError).foregroundStyle(.secondary) }
+                        }
                     }
                 }
             }
@@ -67,6 +91,15 @@ struct SearchView: View {
                 Task { await searchBackend(query: newValue) }
             }
         }
+    }
+
+    private func saveCurrentQuery() {
+        guard !trimmedQuery.isEmpty, !savedSearches.contains(trimmedQuery) else { return }
+        savedSearches.append(trimmedQuery)
+    }
+
+    private func deleteSavedSearches(at offsets: IndexSet) {
+        savedSearches.remove(atOffsets: offsets)
     }
 
     private func searchBackend(query: String) async {
@@ -84,43 +117,31 @@ struct SearchView: View {
     }
 }
 
-/// One keyword cluster (user-defined). Tapping a
-/// keyword runs it as a search over the local corpus.
-private struct KeywordClusterView: View {
+/// Results for one user-saved search term, run over the local corpus
+/// (today's digest + saved papers). Tapping a paper opens the Reader.
+private struct SavedSearchResultsView: View {
     @Environment(AppState.self) private var appState
-    var cluster: KeywordCluster
+    var term: String
 
-    var body: some View {
-        List {
-            Section(cluster.name) {
-                ForEach(cluster.keywords, id: \.self) { keyword in
-                    NavigationLink(keyword) {
-                        KeywordResultsView(keyword: keyword)
-                    }
-                }
-            }
-            Section {
-                Text("关键词由用户自行添加，或由后端同步。")
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .navigationTitle(cluster.name)
+    private var results: [SearchEngine.ScoredPaper] {
+        SearchEngine.search(term, in: Deduplication.deduplicate(appState.todayPapers + appState.savedPapers))
     }
-}
-
-private struct KeywordResultsView: View {
-    @Environment(AppState.self) private var appState
-    var keyword: String
 
     var body: some View {
         List {
-            ForEach(SearchEngine.search(keyword, in: Deduplication.deduplicate(appState.todayPapers + appState.savedPapers))) { scored in
-                Button { appState.selectedPaper = scored.paper } label: {
-                    PaperRowView(paper: scored.paper, isSaved: appState.isSaved(scored.paper))
+            if results.isEmpty {
+                ContentUnavailableView.search(text: term)
+            } else {
+                ForEach(results) { scored in
+                    Button { appState.selectedPaper = scored.paper } label: {
+                        PaperRowView(paper: scored.paper, isSaved: appState.isSaved(scored.paper))
+                    }
+                    .buttonStyle(.plain)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                    .listRowBackground(Color.clear)
                 }
-                .buttonStyle(.plain)
             }
         }
-        .navigationTitle(keyword)
+        .navigationTitle(term)
     }
 }

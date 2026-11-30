@@ -189,6 +189,98 @@ enum Store {
         return (try? context.fetch(descriptor))?.map { $0.toCollection() } ?? []
     }
 
+    // MARK: - Deletes / renames / updates (2026-11-30, Feeds fix)
+
+    /// Deletes one subscription from SwiftData. Callers must remove it
+    /// from `AppState.subscriptions` as well; deleting from memory alone
+    /// is what made "deleted" subscriptions come back after relaunch.
+    @MainActor
+    static func deleteSubscription(_ id: UUID, in context: ModelContext) {
+        deleteSubscriptions([id], in: context)
+    }
+
+    /// Deletes several subscriptions from SwiftData.
+    @MainActor
+    static func deleteSubscriptions(_ ids: [UUID], in context: ModelContext) {
+        guard !ids.isEmpty else { return }
+        let idSet = Set(ids)
+        let descriptor = FetchDescriptor<StoredSubscription>()
+        let rows = (try? context.fetch(descriptor)) ?? []
+        for row in rows where idSet.contains(row.id) {
+            context.delete(row)
+        }
+        try? context.save()
+    }
+
+    /// Deletes one collection (group) from SwiftData. Does NOT touch
+    /// subscriptions: the caller decides first whether they move to
+    /// "Uncategorised" or are deleted with the group.
+    @MainActor
+    static func deleteCollection(_ id: UUID, in context: ModelContext) {
+        let descriptor = FetchDescriptor<StoredCollection>(predicate: #Predicate { $0.id == id })
+        if let row = try? context.fetch(descriptor).first {
+            context.delete(row)
+        }
+        try? context.save()
+    }
+
+    /// Renames a collection in SwiftData. No-op when the collection was
+    /// never persisted (e.g. a sample-data group): the in-memory rename
+    /// in the view still applies.
+    @MainActor
+    static func renameCollection(_ id: UUID, to name: String, in context: ModelContext) {
+        let descriptor = FetchDescriptor<StoredCollection>(predicate: #Predicate { $0.id == id })
+        guard let row = try? context.fetch(descriptor).first else { return }
+        row.name = name
+        try? context.save()
+    }
+
+    /// Updates the persisted fields of a subscription that already has a
+    /// row (title, feed URL, source type, collection, status, paused).
+    /// Never inserts: a subscription that only lives in memory (sample
+    /// data, or one added via Add Feed without an import) must not leak
+    /// into the store through an update.
+    ///
+    /// Not persisted (no column on `StoredSubscription`): `updateFrequency`,
+    /// `websiteURL`, `unreadCount`, `lastCheckedAt`, `lastError`. Pause and
+    /// health status ARE persisted; frequency changes stay in-memory until
+    /// the model gains a column for them.
+    @MainActor
+    static func updateSubscription(_ subscription: Subscription, in context: ModelContext) {
+        let id = subscription.id
+        let descriptor = FetchDescriptor<StoredSubscription>(predicate: #Predicate { $0.id == id })
+        guard let row = try? context.fetch(descriptor).first else { return }
+        row.title = subscription.title
+        row.feedURLString = subscription.feedURL?.absoluteString
+        row.sourceTypeRaw = subscription.sourceType.rawValue
+        row.collectionID = subscription.collectionID
+        row.feedStatusRaw = subscription.feedStatus.rawValue
+        row.isPaused = subscription.isPaused
+        try? context.save()
+    }
+
+    /// Batch version of `updateSubscription`: updates every row that
+    /// already exists, leaves the stored order untouched.
+    @MainActor
+    static func updateSubscriptions(_ subscriptions: [Subscription], in context: ModelContext) {
+        for subscription in subscriptions {
+            updateSubscription(subscription, in: context)
+        }
+    }
+
+    /// Persists a drag-to-reorder: the stored `sortOrder` of each existing
+    /// row becomes its index in the given (in-memory) order.
+    @MainActor
+    static func saveSubscriptionOrder(_ subscriptions: [Subscription], in context: ModelContext) {
+        for (index, subscription) in subscriptions.enumerated() {
+            let id = subscription.id
+            let descriptor = FetchDescriptor<StoredSubscription>(predicate: #Predicate { $0.id == id })
+            guard let row = try? context.fetch(descriptor).first else { continue }
+            row.sortOrder = index
+        }
+        try? context.save()
+    }
+
     /// Persisted subscriptions, in stored order. Empty when nothing was ever imported.
     @MainActor
     static func fetchSubscriptions(in context: ModelContext) -> [Subscription] {

@@ -32,18 +32,6 @@ struct DeepDiveBadge: View {
     }
 }
 
-/// Sample-data banner. Shown whenever the on-screen papers are placeholders.
-struct SampleDataBanner: View {
-    var body: some View {
-        Label("示例数据，非实时检索结果", systemImage: "exclamationmark.triangle")
-            .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
-}
-
 /// AI-summary provenance label: the extractive summary is always based on
 /// the abstract only (see GET /papers/{id}/summary); the label says so and
 /// never presents an abstract-only summary as if it came from the full text.

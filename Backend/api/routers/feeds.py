@@ -137,13 +137,12 @@ def import_opml(opml_text: str, user_id: int = 1, db: Session = Depends(get_db))
         existing.add(url)
         imported += 1
     # Groups persist even when every feed was a duplicate: the second
-    # import of the same file must leave both counts unchanged.
-    category_names: list[str] = []
-    for entry in result["entries"]:
-        name = (entry.get("category") or "").strip()
-        if name and name not in category_names:
-            category_names.append(name)
-    collections = _upsert_collections(db, user_id, category_names)
+    # import of the same file must leave both counts unchanged. Empty
+    # groups (an outline category with no feeds) persist too — the group
+    # is the user's own data, not a side effect of having feeds in it —
+    # so the upsert uses the parser's full category list, not just the
+    # categories that happen to have entries.
+    collections = _upsert_collections(db, user_id, result.get("category_names") or [])
     # Stable per-feed uuids on the entries, so the caller can match them
     # against GET /feeds/ (and iOS against its local ids) without a re-fetch.
     for entry in result["entries"]:
@@ -156,6 +155,83 @@ def import_opml(opml_text: str, user_id: int = 1, db: Session = Depends(get_db))
     result["collections_stored"] = db.query(StoredCollection).filter(
         StoredCollection.user_id == user_id).count()
     return result
+
+
+@router.post("/collections")
+def create_collection(name: str, user_id: int = 1, db: Session = Depends(get_db)):
+    """Create one of the user's own groups (collection), empty to start.
+
+    Idempotent by name: creating an existing group returns it unchanged
+    (``created`` False) instead of duplicating. Groups are never seeded
+    by the backend — this endpoint and OPML import are the only ways one
+    comes into existence.
+    """
+    from fastapi import HTTPException
+    clean = (name or "").strip()
+    if not clean:
+        raise HTTPException(status_code=400, detail="collection name must not be empty")
+    row = (db.query(StoredCollection)
+           .filter(StoredCollection.user_id == user_id,
+                   StoredCollection.name == clean).first())
+    if row is not None:
+        return {"id": row.uuid, "name": row.name, "sort_order": row.sort_order,
+                "created": False}
+    base = db.query(StoredCollection).filter(StoredCollection.user_id == user_id).count()
+    row = StoredCollection(user_id=user_id, uuid=collection_uuid(clean),
+                           name=clean, sort_order=base)
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {"id": row.uuid, "name": row.name, "sort_order": row.sort_order,
+            "created": True}
+
+
+@router.delete("/collections/{collection_id}")
+def delete_collection(collection_id: str, user_id: int = 1, db: Session = Depends(get_db)):
+    """Delete one of the user's own groups, by its stable uuid.
+
+    The feeds in the group are NOT deleted: their ``category`` is
+    cleared, so they stay in the library ungrouped and the group truly
+    disappears from GET /feeds/collections (which otherwise re-derives
+    a group from any source still carrying that category). A group that
+    exists only as a category on sources (no StoredCollection row) is
+    deleted the same way. 404 when neither exists for this user.
+    """
+    from fastapi import HTTPException
+    row = (db.query(StoredCollection)
+           .filter(StoredCollection.user_id == user_id,
+                   StoredCollection.uuid == collection_id).first())
+    name = row.name if row is not None else None
+    if name is None:
+        # Derived-only group: find the category whose stable uuid matches.
+        cats = {r[0] for r in (db.query(SubscriptionSource.category)
+                               .join(Subscription,
+                                     SubscriptionSource.subscription_id == Subscription.id)
+                               .filter(Subscription.user_id == user_id,
+                                       SubscriptionSource.category.isnot(None)).all())}
+        for cat in cats:
+            if cat and collection_uuid(cat) == collection_id:
+                name = cat
+                break
+    if name is None:
+        raise HTTPException(status_code=404, detail="collection not found")
+    # SQLAlchemy forbids update() on a joined query: collect the ids
+    # first, then update by id.
+    src_ids = [r[0] for r in (db.query(SubscriptionSource.id)
+                              .join(Subscription,
+                                    SubscriptionSource.subscription_id == Subscription.id)
+                              .filter(Subscription.user_id == user_id,
+                                      SubscriptionSource.category == name).all())]
+    ungrouped = 0
+    if src_ids:
+        ungrouped = (db.query(SubscriptionSource)
+                     .filter(SubscriptionSource.id.in_(src_ids))
+                     .update({"category": None}, synchronize_session=False))
+    if row is not None:
+        db.delete(row)
+    db.commit()
+    return {"deleted": name, "ungrouped_feeds": ungrouped,
+            "had_stored_row": row is not None}
 
 
 @router.get("/opml/export")

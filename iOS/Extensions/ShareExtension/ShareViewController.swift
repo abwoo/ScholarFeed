@@ -40,11 +40,16 @@ final class ShareViewController: UIViewController {
         if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
             provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { [weak self] data, _ in
                 let urlString = (data as? URL)?.absoluteString ?? (data as? String)
-                self?.storePendingURL(urlString)
+                Task { @MainActor in
+                    self?.storePendingURL(urlString)
+                }
             }
         } else if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
             provider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { [weak self] data, _ in
-                self?.storePendingURL(data as? String)
+                let text = data as? String
+                Task { @MainActor in
+                    self?.storePendingURL(text)
+                }
             }
         } else {
             finish(with: "ScholarFeed 只接受链接或 DOI 文本。")

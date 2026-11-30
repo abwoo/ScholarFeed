@@ -91,11 +91,11 @@ iOS 客户端按 `/api/v1` 契约编写，后端最初只挂裸路由。2026-11-
 
 URL 稳定 id（第 3 组 2026-11-30）：`GET /feeds/` 每条的 `uuid` 与 OPML 导入响应每条的 `uuid` 均为 `uuid5(NAMESPACE_URL, "scholarfeed:subscription:url:<规范化后 URL>")`——与 `GET /subscriptions/` 的 `id`（uuid5 of 整数 db id）不同，后者是 B 组契约、保持不变。规范化只做去空白 + scheme/host 小写，path 大小写保留。iOS 用同一推导（`iOS/Core/UUIDv5.swift`，SHA-1 实现）生成本地订阅 id 与分组 id（分组为 `uuid5(NAMESPACE_URL, "scholarfeed:collection:<分组名>")`），两侧无需往返即可对上。
 
-Enrich 入库（第 3 组 2026-11-30）：拉取（`poll_sources(db=...)`，celery 的 `poll_tier1` / `poll_tier2` 会传 session）后经 `ingestion/writer.py` 入库：normalize → 有 DOI 且缺期刊/作者/摘要时补全一次（Crossref 优先，空时 OpenAlex 兜底；只填缺失字段，失败静默跳过、不影响入库）→ 按 DOI 去重写 `Paper` 行；补全来源记在 `Paper.enriched_from`（`crossref` / `openalex` / 空）。每批最多 8 次补全调用，不挤占 Crossref 预算。
+Enrich 入库（第 3 组 2026-11-30；真机反馈轮 2026-11-30 起来源只来自用户订阅或显式参数，`poll_tier1` / `poll_tier2` 不再自带内置查询）：拉取（`poll_sources(db=...)`，celery 的 `poll_tier1` / `poll_tier2` 会传 session）后经 `ingestion/writer.py` 入库：normalize → 有 DOI 且缺期刊/作者/摘要时补全一次（Crossref 优先，空时 OpenAlex 兜底；只填缺失字段，失败静默跳过、不影响入库）→ 按 DOI 去重写 `Paper` 行；补全来源记在 `Paper.enriched_from`（`crossref` / `openalex` / 空）。每批最多 8 次补全调用，不挤占 Crossref 预算。
 
 ## 5. 联调验证记录（2026-11-30，本机 Linux，SQLite TestClient；D 组收尾重跑）
 
-- 全量测试：`./run_tests.sh` **165 passed**（Backend 138 + EmailWorker 27），含 A 组接线回归（`test_wiring.py`：feeds / OPML 导出 / health / search / 日报持久化）、B 组契约回归（`test_b_group_contract.py`：UUID 映射、404、摘要端点）、C 组排序回归（`test_trusted_source_ranking.py`）、D 组新增（`test_db_init.py`：首次 DB 请求建表；OPML 导入持久化 + 二次导入跳过）与第 3 组新增（`test_enrich_writer_collections.py`：enrich 补全/静默失败/OpenAlex 兜底、ingest 写库 + DOI 去重、poll_sources 持 db 落库、URL 稳定 uuid5 向量、OPML 两次导入订阅数与分组数不变、collections 端点）。
+- 全量测试：`./run_tests.sh` **190 passed**（Backend 163 + EmailWorker 27），含 A 组接线回归（`test_wiring.py`：feeds / OPML 导出 / health / search / 日报持久化）、B 组契约回归（`test_b_group_contract.py`：UUID 映射、404、摘要端点）、C 组排序回归（`test_trusted_source_ranking.py`）、D 组新增（`test_db_init.py`：首次 DB 请求建表；OPML 导入持久化 + 二次导入跳过）、第 3 组新增（`test_enrich_writer_collections.py`：enrich 补全/静默失败/OpenAlex 兜底、ingest 写库 + DOI 去重、poll_sources 持 db 落库、URL 稳定 uuid5 向量、OPML 两次导入订阅数与分组数不变、collections 端点）与真机反馈轮新增（`test_blank_delivery.py`：OPML 导入、空状态、分组自建/删除、订阅删除、空库日报、无预设定时轮询）。
 - 应用可真实启动：`from api.main import app` + `TestClient`，`GET /`、`GET /health` 200。
 - 契约回归：插 1 篇 Paper（DOI `10.1234/test.5678`）+ 1 篇 Digest 后，`/api/v1/papers/` 200 且 `id` 为字符串 DOI；按 DOI（含 `/`，未编码）200、按数据库 id `1` 200、不存在的 id 返回 **HTTP 404**；`/api/v1/digests/today` 200，`papers` 长度 1，`deep_dive_paper_ids` 为 `["10.1234/test.5678"]`，`date` 为 `2026-11-30`；裸路由 `/papers/`、`/digests/1` 仍 200；`/api/v1/papers/` 出现在 `/openapi.json` 路径表中。
 - 未验证：Postgres 下的真实启动（本机无 docker）、uvicorn 独立进程启动、真实网络下的适配器调用；建表懒加载（`api/deps.py`）只在 SQLite 上测过，未在 Postgres 上跑过。

@@ -12,11 +12,11 @@ final class OPMLParserTests: XCTestCase {
     <opml version="2.0">
       <head><title>OPML test</title></head>
       <body>
-        <outline text="01 核心顶刊">
+        <outline text="Core Journals">
           <outline text="Nature Neuroscience" type="rss" xmlUrl="https://www.nature.com/neuro.rss" htmlUrl="https://www.nature.com/neuro"/>
           <outline text="Nature" type="rss" xmlUrl="https://www.nature.com/nature.rss" htmlUrl="https://www.nature.com"/>
         </outline>
-        <outline text="06 预印本与综合">
+        <outline text="Preprints">
           <outline text="eLife" type="rss" xmlUrl="https://observer.elifesciences.org/report/latest-articles"/>
         </outline>
       </body>
@@ -27,16 +27,16 @@ final class OPMLParserTests: XCTestCase {
         let feeds = try OPMLParser.parse(Data(sampleOPML.utf8))
         XCTAssertEqual(feeds.count, 3)
         XCTAssertEqual(feeds[0].title, "Nature Neuroscience")
-        XCTAssertEqual(feeds[0].category, "01 核心顶刊")
+        XCTAssertEqual(feeds[0].category, "Core Journals")
         XCTAssertEqual(feeds[0].feedURL.absoluteString, "https://www.nature.com/neuro.rss")
         XCTAssertEqual(feeds[2].title, "eLife")
-        XCTAssertEqual(feeds[2].category, "06 预印本与综合")
+        XCTAssertEqual(feeds[2].category, "Preprints")
     }
 
     func testCategorySurvivesMultipleFeedsInSameGroup() throws {
         // Regression test: a feed's closing tag must not pop its category.
         let feeds = try OPMLParser.parse(Data(sampleOPML.utf8))
-        XCTAssertEqual(feeds[1].category, "01 核心顶刊")
+        XCTAssertEqual(feeds[1].category, "Core Journals")
     }
 
     func testEmptyOPMLThrows() {
@@ -54,7 +54,7 @@ final class OPMLParserTests: XCTestCase {
         let exported = OPMLParser.export(collections: collections, subscriptions: subscriptions)
         XCTAssertTrue(exported.contains("Nature Neuroscience"))
         XCTAssertTrue(exported.contains("https://www.nature.com/neuro.rss"))
-        XCTAssertTrue(exported.contains("01 核心顶刊"))
+        XCTAssertTrue(exported.contains("Core Journals"))
         // Re-parse the export: same feed count.
         let reparsed = try OPMLParser.parse(Data(exported.utf8))
         XCTAssertEqual(reparsed.count, 3)
