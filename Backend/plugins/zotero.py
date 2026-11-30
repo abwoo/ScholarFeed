@@ -42,13 +42,20 @@ def _user_id(user_id: str | int | None) -> str:
 
 def _check_status(resp: httpx.Response, action: str) -> None:
     if resp.status_code == 401:
-        raise PluginError(f"Zotero 请求失败：API Key 无效（401），请检查后重新粘贴")
+        raise PluginError("Zotero 请求失败：API Key 无效（401），请检查后重新粘贴",
+                          status=401)
     if resp.status_code == 403:
-        raise PluginError(f"Zotero 请求失败：该 Key 没有{action}的权限（403）")
+        raise PluginError(f"Zotero 请求失败：该 Key 没有{action}的权限（403）",
+                          status=403)
     if resp.status_code == 404:
-        raise PluginError(f"Zotero 请求失败：文库或条目不存在（404）")
+        raise PluginError("Zotero 请求失败：文库或条目不存在（404）",
+                          status=404)
+    if resp.status_code == 429:
+        raise PluginError("Zotero 请求失败：请求过于频繁（429），请稍后重试",
+                          status=429)
     if resp.status_code >= 400:
-        raise PluginError(f"Zotero 请求失败：HTTP {resp.status_code}")
+        raise PluginError(f"Zotero 请求失败：HTTP {resp.status_code}",
+                          status=resp.status_code)
 
 
 def _parse_updated_at(value: str | None):
@@ -160,7 +167,7 @@ def fetch_items(collection: str | None = None, since: str | None = None,
                                   "Zotero-API-Version": "3"},
                          timeout=30)
     except httpx.HTTPError as e:
-        raise PluginError(f"Zotero 请求失败：网络错误（{e}）") from e
+        raise PluginError("Zotero 请求失败：网络错误，请检查网络后重试") from e
     _check_status(resp, "读取")
     try:
         raw = resp.json()
@@ -238,7 +245,7 @@ def push_items(papers: list[dict], api_key: str | None = None,
                                    "Content-Type": "application/json"},
                           timeout=30)
     except httpx.HTTPError as e:
-        raise PluginError(f"Zotero 请求失败：网络错误（{e}）") from e
+        raise PluginError("Zotero 请求失败：网络错误，请检查网络后重试") from e
     _check_status(resp, "写入")
     try:
         return resp.json()
@@ -338,13 +345,19 @@ def save_item(title: str, *, creators: list[dict] | None = None,
                                    "Content-Type": "application/json"},
                           timeout=30)
     except httpx.HTTPError as e:
-        raise PluginError(f"Zotero 请求失败：网络错误（{e}）") from e
+        raise PluginError("Zotero 请求失败：网络错误，请检查网络后重试") from e
     if resp.status_code == 401:
-        raise PluginError("Zotero 请求失败：API Key 无效（401），请检查后重新粘贴")
+        raise PluginError("Zotero 请求失败：API Key 无效（401），请检查后重新粘贴",
+                          status=401)
     if resp.status_code == 403:
-        raise PluginError("Zotero 请求失败：该 Key 没有写入此文库的权限（403）")
+        raise PluginError("Zotero 请求失败：该 Key 没有写入此文库的权限（403）",
+                          status=403)
+    if resp.status_code == 429:
+        raise PluginError("Zotero 请求失败：请求过于频繁（429），请稍后重试",
+                          status=429)
     if resp.status_code >= 400:
-        raise PluginError(f"Zotero 请求失败：HTTP {resp.status_code}")
+        raise PluginError(f"Zotero 请求失败：HTTP {resp.status_code}",
+                          status=resp.status_code)
     try:
         return resp.json()
     except ValueError as e:

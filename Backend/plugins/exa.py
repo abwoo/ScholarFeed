@@ -37,13 +37,18 @@ def _post(path: str, payload: dict, api_key: str) -> dict:
                                    "Content-Type": "application/json"},
                           timeout=30)
     except httpx.HTTPError as e:
-        raise PluginError(f"Exa 请求失败：网络错误（{e}）") from e
+        # Only a fixed Chinese reason leaves this module: the raw
+        # exception can carry the request URL (with query) and headers.
+        raise PluginError("Exa 请求失败：网络错误，请检查网络后重试") from e
     if resp.status_code == 401:
-        raise PluginError("Exa 请求失败：API Key 无效（401），请检查后重新粘贴")
+        raise PluginError("Exa 请求失败：API Key 无效（401），请检查后重新粘贴",
+                          status=401)
     if resp.status_code == 429:
-        raise PluginError("Exa 请求失败：免费额度已用完或请求过于频繁（429），请稍后再试")
+        raise PluginError("Exa 请求失败：免费额度已用完或请求过于频繁（429），请稍后再试",
+                          status=429)
     if resp.status_code >= 400:
-        raise PluginError(f"Exa 请求失败：HTTP {resp.status_code}")
+        raise PluginError(f"Exa 请求失败：HTTP {resp.status_code}",
+                          status=resp.status_code)
     try:
         return resp.json()
     except ValueError as e:

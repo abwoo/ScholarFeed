@@ -213,7 +213,7 @@ final class AppState {
                 subscriptions = Store.fetchSubscriptions(in: context)
             }
         } catch {
-            subscriptionSyncError = "订阅同步失败（\(error.localizedDescription)）：本地订阅未丢失，下次联网时重试。"
+            subscriptionSyncError = "订阅同步失败（\(error.userFacingMessage)）：本地订阅未丢失，下次联网时重试。"
         }
     }
 
@@ -343,7 +343,7 @@ final class AppState {
             } catch {
                 // 后端失败不再直接 return：回退本地 RSS 直拉；本地也拉空
                 // 时原因里会同时写清后端失败与本地各源的情况。
-                await refreshLocally(backendFailure: error.localizedDescription, includeManual: force)
+                await refreshLocally(backendFailure: error.userFacingMessage, includeManual: force)
             }
             surfaceSyncErrorIfNeeded()
             return
@@ -440,7 +440,7 @@ final class AppState {
             lastRefreshDate = Date()
             lastRefreshError = failures.isEmpty
                 ? nil
-                : "部分源拉取失败：\(failures.joined(separator: "；"))。"
+                : "部分订阅拉取失败：\(failures.joined(separator: "；"))。"
             publishTodayDigest()
             return
         }
@@ -448,9 +448,9 @@ final class AppState {
             lastRefreshError = "有 \(skippedManual) 个订阅设为手动更新，本次自动刷新未拉取；下拉刷新即可拉取。"
             return
         }
-        var reason = "已订阅 \(attempted) 个源，本次未拉到论文"
+        var reason = "已订阅 \(attempted) 个订阅，本次未拉到论文"
         if failures.isEmpty {
-            reason += "：各源均未返回新文章。"
+            reason += "：各订阅均未返回新论文。"
         } else {
             reason += "：\(failures.joined(separator: "；"))。"
         }
@@ -513,8 +513,13 @@ final class AppState {
 
     /// Toggles a bookmark. Saved state lives in StoredPaper.isSaved and
     /// is restored at launch; the in-memory list is only the working copy.
+    /// 300ms 节流：连点两次不反复切换，第二次点按直接忽略。
+    @ObservationIgnored private var lastToggleSavedAt = Date.distantPast
     @MainActor
     func toggleSaved(_ paper: Paper) {
+        let now = Date()
+        guard now.timeIntervalSince(lastToggleSavedAt) >= 0.3 else { return }
+        lastToggleSavedAt = now
         let nowSaved: Bool
         if savedPapers.contains(where: { $0.id == paper.id }) {
             savedPapers.removeAll { $0.id == paper.id }

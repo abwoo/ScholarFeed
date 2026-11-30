@@ -27,6 +27,7 @@ struct AddFeedView: View {
     /// before creating anything) and its failure reason, if any.
     @State private var isVerifying = false
     @State private var addError: String?
+    @FocusState private var isInputFocused: Bool
 
     /// Prefilled from the Share Extension handoff (AppState.pendingSharedURL)
     /// or empty for a manual open. Copied into `input` on appear, then the
@@ -38,6 +39,7 @@ struct AddFeedView: View {
             Form {
                 Section("智能识别") {
                     TextField("URL / DOI / 期刊名 / 关键词", text: $input, axis: .vertical)
+                        .focused($isInputFocused)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     Button("识别") {
@@ -54,15 +56,12 @@ struct AddFeedView: View {
                 }
                 Section("分类") {
                     Picker("分类", selection: $selectedCollectionID) {
-                        Text("未分组").tag(UUID?.none)
+                        Text("未分类").tag(UUID?.none)
                         ForEach(appState.collections) { collection in
                             Text(collection.name).tag(UUID?.some(collection.id))
                         }
                     }
                     .pickerStyle(.menu)
-                    Text("之后可在订阅详情页里移动。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
                 Section("需要第三方账户的来源") {
                     ForEach(ThirdPartyService.allCases, id: \.self) { service in
@@ -71,13 +70,11 @@ struct AddFeedView: View {
                             isShowingThirdPartyAlert = true
                         }
                     }
-                    Text("需在官方页面登录后开启邮件提醒。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
             }
-            .navigationTitle("Add Feed")
+            .navigationTitle("添加订阅")
             .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
             .onAppear {
                 // Share Extension handoff: prefill the shared URL/DOI and
                 // run detection immediately, so the user only has to tap
@@ -89,6 +86,10 @@ struct AddFeedView: View {
                 appState.clearPendingSharedURL()
             }
             .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") { isInputFocused = false }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("取消") { dismiss() }
                 }
@@ -151,7 +152,7 @@ struct AddFeedView: View {
                 // subscription is created: a tracker with no RSS address
                 // would be a dead subscription. The user adds the RSS
                 // feed of the journal or preprint server instead.
-                Text("DOI 没有 RSS 订阅源，无法建成订阅。请直接输入期刊或预印本的 RSS 地址。")
+                Text("DOI 没有 RSS 订阅地址，无法建成订阅。请直接输入期刊或预印本的 RSS 地址。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         case .journal(let name):
@@ -169,7 +170,7 @@ struct AddFeedView: View {
                 if let cluster { Text("所属簇：\(cluster)").font(.caption).foregroundStyle(.secondary) }
                 // Keyword alerts have no RSS address either: no dead
                 // subscription is created. Point at real feeds instead.
-                Text("关键词订阅没有 RSS 订阅源，无法建成订阅。请直接添加相关期刊或预印本的 RSS 源，或在搜索页保存检索式。")
+                Text("关键词订阅没有 RSS 订阅地址，无法建成订阅。请直接添加相关期刊或预印本的 RSS 订阅地址，或在搜索页保存搜索。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         case .unknown:
@@ -197,11 +198,12 @@ struct AddFeedView: View {
             finishAddFeed(url: url, format: format, websiteURL: nil)
             return
         }
-        if let found = await FeedDiscovery.discoverFeed(from: url, client: client) {
+        switch await FeedDiscovery.discoverFeed(from: url, client: client) {
+        case .success(let found):
             finishAddFeed(url: found, format: FeedDiscovery.formatLabel(for: found), websiteURL: url)
-            return
+        case .failure(let error):
+            addError = error.errorDescription ?? error.userFacingMessage
         }
-        addError = "该地址拉不到订阅内容，也未找到该网站的 RSS/Atom 地址（已尝试页面声明与 /feed、/rss、/rss.xml、/atom.xml）。请直接输入 RSS/Atom 订阅地址。"
     }
 
     private func finishAddFeed(url: URL, format: String, websiteURL: URL?) {
@@ -319,22 +321,41 @@ enum ThirdPartyService: String, CaseIterable, Sendable {
 // address that returns feed content wins. Only the feed the site
 // publicly serves is read — no paywall bypass, no scraping of article
 // pages. Returns nil when nothing validates.
+/// Feed 发现失败的原因（中文）：页面拉取失败与“页面拉到了但
+/// 没找到 RSS”要分开说，调用方才能给不同的下一步。
+enum FeedDiscoveryError: Error, LocalizedError {
+    case networkFailed
+    case pageStatus(Int)
+    case noFeedFound
+
+    var errorDescription: String? {
+        switch self {
+        case .networkFailed: return "该网站页面拉取失败，请检查网络后重试。"
+        case .pageStatus(let code): return "该网站返回 HTTP \(code)，无法读取页面，请稍后重试。"
+        case .noFeedFound: return "该地址拉不到订阅内容，也未找到该网站的 RSS/Atom 地址（已尝试页面声明与 /feed、/rss、/rss.xml、/atom.xml）。请直接输入 RSS/Atom 订阅地址。"
+        }
+    }
+}
+
 enum FeedDiscovery {
     static let conventionalPaths = ["/feed", "/rss", "/rss.xml", "/atom.xml"]
 
-    static func discoverFeed(from websiteURL: URL, client: RSSClient) async -> URL? {
-        if let html = await fetchHTML(websiteURL) {
+    static func discoverFeed(from websiteURL: URL, client: RSSClient) async -> Result<URL, FeedDiscoveryError> {
+        switch await fetchHTML(websiteURL) {
+        case .success(let html):
             for candidate in alternateLinks(in: html, baseURL: websiteURL) {
                 guard candidate != websiteURL else { continue }
-                if await isFeed(candidate, client: client) { return candidate }
+                if await isFeed(candidate, client: client) { return .success(candidate) }
             }
+        case .failure(let error):
+            return .failure(error)
         }
-        guard let origin = origin(of: websiteURL) else { return nil }
+        guard let origin = origin(of: websiteURL) else { return .failure(.noFeedFound) }
         for path in conventionalPaths {
             guard let candidate = URL(string: path, relativeTo: origin)?.absoluteURL else { continue }
-            if await isFeed(candidate, client: client) { return candidate }
+            if await isFeed(candidate, client: client) { return .success(candidate) }
         }
-        return nil
+        return .failure(.noFeedFound)
     }
 
     /// Same format heuristic as `FeedDetection.detect(_:)` so the
@@ -355,11 +376,20 @@ enum FeedDiscovery {
         return result.status == .active || result.status == .redirected
     }
 
-    private static func fetchHTML(_ url: URL) async -> String? {
-        guard let (data, response) = try? await URLSession.shared.data(from: url),
-              let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode) else { return nil }
-        return String(data: data, encoding: .utf8)
+    private static func fetchHTML(_ url: URL) async -> Result<String, FeedDiscoveryError> {
+        let data: Data
+        let response: URLResponse
+        do {
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 15
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            return .failure(.networkFailed)
+        }
+        guard let http = response as? HTTPURLResponse else { return .failure(.networkFailed) }
+        guard (200..<300).contains(http.statusCode) else { return .failure(.pageStatus(http.statusCode)) }
+        guard let html = String(data: data, encoding: .utf8) else { return .failure(.networkFailed) }
+        return .success(html)
     }
 
     private static func origin(of url: URL) -> URL? {

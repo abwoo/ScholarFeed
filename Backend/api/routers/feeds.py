@@ -1,12 +1,14 @@
 """Feed endpoints: per-source items + OPML import/export + health + collections."""
 import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from adapters.rss.opml import export_opml, parse_opml
 from api.deps import get_db
-from api.routers.subscriptions import normalize_feed_url, subscription_uuid_for_url
+from api.errors import (COLLECTION_NOT_FOUND, NAME_EMPTY, OPML_TOO_LARGE)
+from api.routers.subscriptions import (normalize_feed_url, sanitize_url,
+                                       subscription_uuid_for_url)
 from models import SourceType, StoredCollection, Subscription, SubscriptionSource
 
 router = APIRouter()
@@ -27,8 +29,8 @@ def _source_to_dict(src: SubscriptionSource, sub: Subscription | None = None) ->
             "subscription_name": sub.name if sub else None,
             "name": sub.name if sub else src.source_id,
             "source_type": src.source_type.value,
-            "source_id": src.source_id,
-            "url": src.source_id,
+            "source_id": sanitize_url(src.source_id),
+            "url": sanitize_url(src.source_id),
             # Stable id for this feed URL (uuid5 of the normalised URL):
             # the same feed always maps to the same UUID, on any import,
             # on either side — this is what iOS dedups on.
@@ -106,6 +108,9 @@ def _upsert_collections(db: Session, user_id: int, category_names: list[str]) ->
     return out
 
 
+OPML_MAX_BYTES = 5 * 1024 * 1024
+
+
 @router.post("/opml/import")
 def import_opml(opml_text: str, user_id: int = 1, db: Session = Depends(get_db)):
     """Parse OPML text and persist each feed as Subscription +
@@ -121,6 +126,8 @@ def import_opml(opml_text: str, user_id: int = 1, db: Session = Depends(get_db))
     Source type is recorded as RSS: OPML is an RSS-outline format, and the
     RSS adapter sniffs Atom / JSON Feed payloads at fetch time.
     """
+    if len((opml_text or "").encode("utf-8")) > OPML_MAX_BYTES:
+        raise HTTPException(status_code=400, detail=OPML_TOO_LARGE)
     result = parse_opml(opml_text)
     existing = {normalize_feed_url(row[0]) for row in (
         db.query(SubscriptionSource.source_id)
@@ -176,7 +183,7 @@ def create_collection(name: str, user_id: int = 1, db: Session = Depends(get_db)
     from fastapi import HTTPException
     clean = (name or "").strip()
     if not clean:
-        raise HTTPException(status_code=400, detail="collection name must not be empty")
+        raise HTTPException(status_code=400, detail=NAME_EMPTY)
     row = (db.query(StoredCollection)
            .filter(StoredCollection.user_id == user_id,
                    StoredCollection.name == clean).first())
@@ -221,7 +228,7 @@ def delete_collection(collection_id: str, user_id: int = 1, db: Session = Depend
                 name = cat
                 break
     if name is None:
-        raise HTTPException(status_code=404, detail="collection not found")
+        raise HTTPException(status_code=404, detail=COLLECTION_NOT_FOUND)
     # SQLAlchemy forbids update() on a joined query: collect the ids
     # first, then update by id.
     src_ids = [r[0] for r in (db.query(SubscriptionSource.id)
@@ -249,7 +256,8 @@ def export_feeds_opml(user_id: int = 1, db: Session = Depends(get_db)):
             .join(Subscription, SubscriptionSource.subscription_id == Subscription.id)
             .filter(Subscription.user_id == user_id)
             .order_by(SubscriptionSource.id).all())
-    entries = [{"name": sub.name or src.source_id, "url": src.source_id,
+    entries = [{"name": sub.name or src.source_id,
+                "url": sanitize_url(src.source_id),
                 "html_url": sub.website_url or "", "category": src.category or ""}
                for src, sub in rows]
     return {"opml": export_opml(entries)}

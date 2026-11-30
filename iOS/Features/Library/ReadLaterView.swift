@@ -9,8 +9,8 @@ import SwiftData
 ///
 /// 行为：
 /// - 队列走 SwiftData（`StoredReadLater`），按加入时间倒序；
-/// - 点行打开 Reader；左滑删除是移出队列（不删论文）；
-/// - 左滑另一侧“标为已读”是读完移到已读：移出队列 + 标已读；
+/// - 点行打开 Reader；左滑移出队列（不删论文）；
+/// - 左滑另一侧“标为已读”：移出队列 + 标已读；
 /// - 收藏状态这里只做展示（行里的书签标记），不改、不联动：
 ///   进队列的不自动变收藏，收藏的不自动进队列。
 /// - 队列行只有 paperID：论文解析靠 `searchCorpus`（今日 + 收藏
@@ -42,7 +42,7 @@ struct ReadLaterView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 PaperRowView(paper: paper, isSaved: appState.isSaved(paper), isRead: appState.isRead(paper))
                                 HStack(spacing: 6) {
-                                    Text("加入于 \(entry.addedAt, style: .date)")
+                                    Text("加入于 \(SFDateFormatting.dateString(entry.addedAt))")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                     Text("· 来自 \(entry.source.displayName)")
@@ -76,7 +76,7 @@ struct ReadLaterView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("论文已不在列表中")
                                 .font(.subheadline)
-                            Text("加入于 \(entry.addedAt, style: .date) · 来自 \(entry.source.displayName)")
+                            Text("加入于 \(SFDateFormatting.dateString(entry.addedAt)) · 来自 \(entry.source.displayName)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -111,8 +111,10 @@ struct ReadLaterTodayEntryRow: View {
             HStack {
                 Label("稍后读", systemImage: "clock")
                 Spacer()
-                Text("\(queue.count) 篇")
-                    .foregroundStyle(.secondary)
+                if queue.count > 0 {
+                    Text("\(queue.count) 篇")
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }

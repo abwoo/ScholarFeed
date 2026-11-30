@@ -74,16 +74,18 @@ struct PaperHeaderView: View {
                 .textSelection(.enabled)
             Text(authorLine)
                 .font(.subheadline).foregroundStyle(.secondary)
+                .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
+            // Journal on its own line (max 2), same as PaperRowView:
+            // a long journal name used to squeeze the date out.
+            Text(paper.journal ?? "期刊未知").font(SFFont.journal).lineLimit(2)
             HStack(spacing: 8) {
-                Text(paper.journal ?? "期刊未知").font(SFFont.journal)
-                Text("·").font(.caption).foregroundStyle(.secondary)
                 if let date = paper.publishedAt {
-                    Text(date, style: .date).font(.caption).foregroundStyle(.secondary)
+                    Text(SFDateFormatting.dateString(date)).font(.caption).foregroundStyle(.secondary)
                 } else {
                     Text("日期未知").font(.caption).foregroundStyle(.secondary)
                 }
-                if paper.openAccess { Text("Open Access").font(.caption.weight(.semibold)) }
+                if paper.openAccess { Text("OA").font(.caption.weight(.semibold)) }
             }
             if !paper.keywords.isEmpty {
                 KeywordChipRow(keywords: paper.keywords)
@@ -108,14 +110,20 @@ struct PaperMetaView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("元数据").font(.headline)
             LabeledContent("来源", value: "\(paper.source) · \(paper.sourceType.displayName)")
-            if let doi = paper.doi, let doiURL = URL(string: "https://doi.org/\(doi)") {
-                Link("DOI: \(doi)", destination: doiURL)
+            // Short label only (the full URL stays the link target):
+            // a bare DOI/PMID/arXiv URL as the label wrapped and pushed
+            // the row off-screen. Middle truncation keeps the tail visible.
+            if let doi = paper.doi, let doiURL = DOIURL.url(for: doi) {
+                Link("DOI：\(doi)", destination: doiURL)
+                    .lineLimit(1).truncationMode(.middle)
             }
             if let pmid = paper.pmid, let pubmedURL = URL(string: "https://pubmed.ncbi.nlm.nih.gov/\(pmid)/") {
-                Link("PubMed: \(pmid)", destination: pubmedURL)
+                Link("PubMed：\(pmid)", destination: pubmedURL)
+                    .lineLimit(1).truncationMode(.middle)
             }
             if let arxivId = paper.arxivId, let arxivURL = URL(string: "https://arxiv.org/abs/\(arxivId)") {
-                Link("arXiv: \(arxivId)", destination: arxivURL)
+                Link("arXiv：\(arxivId)", destination: arxivURL)
+                    .lineLimit(1).truncationMode(.middle)
             }
             if paper.doi == nil && paper.pmid == nil && paper.arxivId == nil {
                 Text("未提供 DOI / PMID / arXiv 编号。").font(.caption).foregroundStyle(.secondary)
@@ -211,7 +219,7 @@ struct HighlightRowView: View {
                 Text("暂无笔记").font(.caption).foregroundStyle(.tertiary)
             }
             HStack(spacing: 16) {
-                Text(highlight.createdAt, style: .date)
+                Text(SFDateFormatting.dateString(highlight.createdAt))
                     .font(.caption2).foregroundStyle(.tertiary)
                 Spacer()
                 Button("编辑", action: onEdit).font(.caption)
@@ -230,7 +238,7 @@ struct HighlightRowView: View {
 // `try?` 静默吞错。修法：独立编辑器，`TextEditor` 正常输入换行，
 // 占位文案、剪贴板粘贴入口（SwiftUI 读不到 Text 的选中文本，
 // 剪贴板是选中后建高亮的真实桥梁）、保存/取消分开，
-// 空摘录时保存按钮禁用并说明原因。
+// 空摘录时保存按钮禁用。
 
 struct HighlightEditorView: View {
     var initialText: String
@@ -240,6 +248,11 @@ struct HighlightEditorView: View {
 
     @State private var text: String
     @State private var note: String
+    @FocusState private var focusedField: EditorField?
+
+    private enum EditorField: Hashable {
+        case text, note
+    }
 
     init(initialText: String, initialNote: String, onSave: @escaping (String, String?) -> Void, onCancel: @escaping () -> Void) {
         self.initialText = initialText
@@ -264,6 +277,7 @@ struct HighlightEditorView: View {
                         .padding(.horizontal, 6).padding(.vertical, 8)
                 }
                 TextEditor(text: $text)
+                    .focused($focusedField, equals: .text)
                     .frame(minHeight: 80)
                     .scrollContentBackground(.hidden)
             }
@@ -288,15 +302,12 @@ struct HighlightEditorView: View {
                         .padding(.horizontal, 6).padding(.vertical, 8)
                 }
                 TextEditor(text: $note)
+                    .focused($focusedField, equals: .note)
                     .frame(minHeight: 60)
                     .scrollContentBackground(.hidden)
             }
             .padding(4)
             .background(SFColor.tertiaryBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            if trimmedText.isEmpty {
-                Text("摘录为空时无法保存。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
             HStack {
                 Button("保存") {
                     onSave(trimmedText, note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : note)
@@ -307,6 +318,12 @@ struct HighlightEditorView: View {
             }
         }
         .padding()
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") { focusedField = nil }
+            }
+        }
     }
 }
 
@@ -324,6 +341,8 @@ struct PaperNoteEditorView: View {
     var onSave: () -> Void
     var onDelete: () -> Void
 
+    @FocusState private var isNoteFocused: Bool
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("文章笔记").font(.headline)
@@ -334,6 +353,7 @@ struct PaperNoteEditorView: View {
                         .padding(.horizontal, 6).padding(.vertical, 8)
                 }
                 TextEditor(text: $noteText)
+                    .focused($isNoteFocused)
                     .frame(minHeight: 80)
                     .scrollContentBackground(.hidden)
             }
@@ -350,6 +370,12 @@ struct PaperNoteEditorView: View {
             }
             if let saveMessage {
                 Text(saveMessage).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") { isNoteFocused = false }
             }
         }
     }
@@ -418,7 +444,7 @@ struct PDFReaderSheet: View {
             guard let doc = PDFDocument(data: data) else { throw ReaderPDFError.unreadable }
             document = doc
         } catch {
-            loadError = "PDF 加载失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)"
+            loadError = "PDF 加载失败：\(error.userFacingMessage)"
         }
     }
 }

@@ -15,11 +15,20 @@ struct FeedsView: View {
     @State private var noticeTitle = "提示"
     @State private var noticeMessage: String?
     @State private var isCheckingHealth = false
+    /// Health-check progress (serial, one feed at a time): how many
+    /// have been checked out of how many will be checked this round.
+    @State private var healthCheckedCount = 0
+    @State private var healthCheckTotal = 0
     @State private var isShowingNewCollection = false
     @State private var newCollectionName = ""
+    @State private var newCollectionError: String?
     @State private var collectionToRename: Collection?
     @State private var renameCollectionName = ""
+    @State private var renameCollectionError: String?
     @State private var collectionToDelete: Collection?
+    /// Subscriptions awaiting delete confirmation (swipe delete sets
+    /// one, List edit-mode .onDelete can set several).
+    @State private var subscriptionsPendingDelete: [Subscription] = []
 
     /// Collapsed collection ids, persisted across launches. @AppStorage
     /// cannot store a Set (or an array) directly, so — like the saved
@@ -62,18 +71,28 @@ struct FeedsView: View {
                     ContentUnavailableView {
                         Label("暂无订阅", systemImage: "rss")
                     } description: {
-                        Text("导入你的 OPML 文件，或添加一个订阅源，开始接收文献。")
+                        Text("导入你的 OPML 文件，或添加一个订阅，开始接收文献。")
                     } actions: {
                         Button("导入 OPML") { isImporting = true }
                             .buttonStyle(.borderedProminent)
                         Button("添加订阅") { appState.isShowingAddFeed = true }
                             .buttonStyle(.bordered)
                     }
+                } else if filteredSubscriptions.isEmpty {
+                    // Filtered to zero with subscriptions present: the
+                    // list would otherwise be a bare empty page with no
+                    // explanation of where the subscriptions went.
+                    ContentUnavailableView {
+                        Label("没有符合筛选的订阅", systemImage: "line.3.horizontal.decrease.circle")
+                    } description: {
+                        Text("当前来源类型筛选下没有订阅，换个类型或选“全部”。")
+                    }
                 } else {
                     List {
                         Section {
                             Button {
                                 newCollectionName = ""
+                                newCollectionError = nil
                                 isShowingNewCollection = true
                             } label: {
                                 Label("新建分类", systemImage: "plus")
@@ -107,14 +126,14 @@ struct FeedsView: View {
                                     } else {
                                         ForEach(subs) { subscription in
                                             SubscriptionRow(subscription: subscription) {
-                                                deleteSubscription(subscription)
+                                                subscriptionsPendingDelete = [subscription]
                                             }
                                         }
                                         .onMove { source, destination in
                                             move(subscriptionIDs: subs.map(\.id), source: source, destination: destination)
                                         }
                                         .onDelete { offsets in
-                                            deleteSubscriptions(at: offsets, in: subs)
+                                            subscriptionsPendingDelete = offsets.map { subs[$0] }
                                         }
                                     }
                                 }
@@ -123,17 +142,17 @@ struct FeedsView: View {
                         .onMove(perform: moveCollections)
                         let ungrouped = filteredSubscriptions.filter { $0.collectionID == nil }
                         if !ungrouped.isEmpty {
-                            Section("未分组") {
+                            Section("未分类") {
                                 ForEach(ungrouped) { subscription in
                                     SubscriptionRow(subscription: subscription) {
-                                        deleteSubscription(subscription)
+                                        subscriptionsPendingDelete = [subscription]
                                     }
                                 }
                                 .onMove { source, destination in
                                     move(subscriptionIDs: ungrouped.map(\.id), source: source, destination: destination)
                                 }
                                 .onDelete { offsets in
-                                    deleteSubscriptions(at: offsets, in: ungrouped)
+                                    subscriptionsPendingDelete = offsets.map { ungrouped[$0] }
                                 }
                             }
                         }
@@ -143,16 +162,26 @@ struct FeedsView: View {
                     }
                 }
             }
-            .navigationTitle("Feeds")
+            .navigationTitle("订阅")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { isExporting = true } label: {
-                        Label("导出 OPML", systemImage: "square.and.arrow.up")
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { isImporting = true } label: {
-                        Label("导入 OPML", systemImage: "square.and.arrow.down")
+                    // Import/export/mark-all-read live in one Menu so the
+                    // bar keeps only the two actions users reach for
+                    // daily, plus Edit.
+                    Menu {
+                        Button { isExporting = true } label: {
+                            Label("导出 OPML", systemImage: "square.and.arrow.up")
+                        }
+                        .disabled(appState.subscriptions.isEmpty)
+                        Button { isImporting = true } label: {
+                            Label("导入 OPML", systemImage: "square.and.arrow.down")
+                        }
+                        Button { appState.markAllRead() } label: {
+                            Label("全部标为已读", systemImage: "checkmark.circle")
+                        }
+                        .disabled(appState.totalUnread == 0)
+                    } label: {
+                        Label("更多操作", systemImage: "ellipsis.circle")
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -161,7 +190,10 @@ struct FeedsView: View {
                         // button left users guessing what it did.
                         // `.titleAndIcon` forces the label text to show in
                         // the toolbar instead of collapsing to the icon.
-                        Label(isCheckingHealth ? "检查中…" : "检查订阅源", systemImage: "checkmark.shield")
+                        // While checking, the label carries the count
+                        // ("检查中 3/12") so a long serial check is not
+                        // a silent spinner.
+                        Label(isCheckingHealth ? "检查中 \(healthCheckedCount)/\(healthCheckTotal)" : "检查订阅", systemImage: "checkmark.shield")
                             .labelStyle(.titleAndIcon)
                     }
                     .disabled(isCheckingHealth)
@@ -188,14 +220,19 @@ struct FeedsView: View {
             .alert("新建分类", isPresented: $isShowingNewCollection) {
                 TextField("分类名称", text: $newCollectionName)
                 Button("创建") { createCollection() }
-                Button("取消", role: .cancel) {}
+                Button("取消", role: .cancel) { newCollectionError = nil }
             } message: {
-                Text("输入新分类的名字。")
+                // Validation failures stay inside this alert (the error
+                // text replaces the hint) instead of popping a second
+                // alert that would dismiss this one.
+                Text(newCollectionError ?? "输入新分类的名字。")
             }
-            .alert("重命名分类", isPresented: Binding(get: { collectionToRename != nil }, set: { if !$0 { collectionToRename = nil } })) {
+            .alert("重命名分类", isPresented: Binding(get: { collectionToRename != nil }, set: { if !$0 { collectionToRename = nil; renameCollectionError = nil } })) {
                 TextField("分类名称", text: $renameCollectionName)
                 Button("保存") { saveRename() }
-                Button("取消", role: .cancel) { collectionToRename = nil }
+                Button("取消", role: .cancel) { collectionToRename = nil; renameCollectionError = nil }
+            } message: {
+                Text(renameCollectionError ?? "输入新的分类名字。")
             }
             .confirmationDialog("删除分类", isPresented: Binding(get: { collectionToDelete != nil }, set: { if !$0 { collectionToDelete = nil } }), presenting: collectionToDelete) { collection in
                 Button("订阅移到未分类") { deleteCollection(collection, deleteSubscriptions: false) }
@@ -204,9 +241,24 @@ struct FeedsView: View {
             } message: { collection in
                 let count = appState.subscriptions.filter { $0.collectionID == collection.id }.count
                 if count == 0 {
-                    Text("“\(collection.name)”下没有订阅，删除后仅移除这个分类。")
+                    Text("“\(collection.name)”下没有订阅，删除后这个分类就没了。")
                 } else {
                     Text("“\(collection.name)”下有 \(count) 个订阅。移到未分类会保留订阅，只删除这个分类；删除分类及订阅会连同订阅一起删除。")
+                }
+            }
+            .confirmationDialog("删除订阅", isPresented: Binding(get: { !subscriptionsPendingDelete.isEmpty }, set: { if !$0 { subscriptionsPendingDelete = [] } })) {
+                Button("删除", role: .destructive) {
+                    for subscription in subscriptionsPendingDelete {
+                        deleteSubscription(subscription)
+                    }
+                    subscriptionsPendingDelete = []
+                }
+                Button("取消", role: .cancel) { subscriptionsPendingDelete = [] }
+            } message: {
+                if subscriptionsPendingDelete.count == 1, let subscription = subscriptionsPendingDelete.first {
+                    Text("将删除订阅“\(subscription.title)”。已拉取的论文不受影响。")
+                } else {
+                    Text("将删除 \(subscriptionsPendingDelete.count) 个订阅。已拉取的论文不受影响。")
                 }
             }
         }
@@ -314,13 +366,16 @@ struct FeedsView: View {
     private func createCollection() {
         let name = newCollectionName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else {
-            showNotice(title: "提示", message: "分类名称不能为空。")
+            // Inline error: the alert stays open (see the alert's
+            // message), a notice alert here would dismiss it.
+            newCollectionError = "分类名称不能为空。"
             return
         }
         guard !appState.collections.contains(where: { $0.name.lowercased() == name.lowercased() }) else {
-            showNotice(title: "提示", message: "已有同名分类“\(name)”，请换一个名字。")
+            newCollectionError = "已有同名分类“\(name)”，请换一个名字。"
             return
         }
+        newCollectionError = nil
         let collection = Collection(name: name, sortOrder: (appState.collections.map(\.sortOrder).max() ?? -1) + 1)
         appState.collections.append(collection)
         Store.upsertCollections([collection], in: modelContext)
@@ -329,19 +384,21 @@ struct FeedsView: View {
     private func beginRename(_ collection: Collection) {
         collectionToRename = collection
         renameCollectionName = collection.name
+        renameCollectionError = nil
     }
 
     private func saveRename() {
         guard let collection = collectionToRename else { return }
         let name = renameCollectionName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else {
-            showNotice(title: "提示", message: "分类名称不能为空。")
+            renameCollectionError = "分类名称不能为空。"
             return
         }
         guard !appState.collections.contains(where: { $0.id != collection.id && $0.name.lowercased() == name.lowercased() }) else {
-            showNotice(title: "提示", message: "已有同名分类“\(name)”，请换一个名字。")
+            renameCollectionError = "已有同名分类“\(name)”，请换一个名字。"
             return
         }
+        renameCollectionError = nil
         collectionToRename = nil
         guard name != collection.name else { return }
         if let index = appState.collections.firstIndex(where: { $0.id == collection.id }) {
@@ -399,18 +456,12 @@ struct FeedsView: View {
         Store.deleteSubscription(subscription.id, in: modelContext)
     }
 
-    private func deleteSubscriptions(at offsets: IndexSet, in sectionSubs: [Subscription]) {
-        for index in offsets {
-            deleteSubscription(sectionSubs[index])
-        }
-    }
-
     // MARK: - OPML import
 
     private func importOPML(result: Result<URL, Error>) {
         switch result {
         case .failure(let error):
-            showNotice(title: "导入结果", message: "未能读取所选文件：\(error.localizedDescription)")
+            showNotice(title: "导入结果", message: "未能读取所选文件：\(error.userFacingMessage)")
         case .success(let url):
             importOPMLFile(at: url)
         }
@@ -438,7 +489,7 @@ struct FeedsView: View {
         do {
             data = try Data(contentsOf: url)
         } catch {
-            showNotice(title: "导入结果", message: "读取文件失败：\(error.localizedDescription)请确认文件没有被移走或损坏，再重新选择。")
+            showNotice(title: "导入结果", message: "读取文件失败：\(error.userFacingMessage)。请确认文件没有被移走或损坏，再重新选择。")
             return
         }
         guard !data.isEmpty else {
@@ -461,7 +512,7 @@ struct FeedsView: View {
             appState.subscriptions += newSubscriptions
             Store.upsertCollections(collections, in: modelContext)
             Store.upsertSubscriptions(subscriptions, in: modelContext)
-            showNotice(title: "导入结果", message: "已导入 \(newSubscriptions.count) 个订阅，\(newCollections.count) 个分组。")
+            showNotice(title: "导入结果", message: "已导入 \(newSubscriptions.count) 个订阅，\(newCollections.count) 个分类。")
             // Import alone used to never pull anything: the new
             // subscriptions sat there with no papers until the user
             // happened to pull-to-refresh on Today. Pull once now.
@@ -471,17 +522,21 @@ struct FeedsView: View {
         } catch let error as OPMLParser.OPMLError {
             switch error {
             case .noFeedsFound:
-                showNotice(title: "导入结果", message: "这个文件里没有找到任何订阅或分组（0 条）。请确认它是一个包含订阅源或分类的 OPML 文件。")
+                showNotice(title: "导入结果", message: "这个文件里没有找到任何订阅或分类。请确认它是一个包含订阅或分类的 OPML 文件。")
             case .invalidXML(let detail):
                 showNotice(title: "导入结果", message: "XML 解析失败，这个文件不是有效的 OPML：\(detail)")
             }
         } catch {
-            showNotice(title: "导入结果", message: "导入失败：\(error.localizedDescription)")
+            showNotice(title: "导入结果", message: "导入失败：\(error.userFacingMessage)")
         }
     }
 
     // MARK: - Health check
 
+    /// Serial health check (one feed at a time, unchanged): the only
+    /// additions are a live "checked/total" count and a 120-second
+    /// overall deadline — a hung feed no longer leaves the check
+    /// spinning forever, and the summary says how many were skipped.
     private func checkHealth() async {
         isCheckingHealth = true
         defer { isCheckingHealth = false }
@@ -490,26 +545,45 @@ struct FeedsView: View {
             return
         }
         let pausedCount = appState.subscriptions.filter(\.isPaused).count
+        healthCheckTotal = appState.subscriptions.count - pausedCount
+        healthCheckedCount = 0
+        let deadline = Date().addingTimeInterval(120)
+        var timedOut = false
         let client = RSSClient()
         var updated = appState.subscriptions
+        var failures: [(title: String, reason: String)] = []
         for index in updated.indices {
             guard !updated[index].isPaused else { continue }
-            let (_, status, _) = await client.fetchFeed(updated[index])
+            guard Date() < deadline else {
+                timedOut = true
+                break
+            }
+            let (_, status, error) = await client.fetchFeed(updated[index])
             updated[index].feedStatus = status
             updated[index].lastCheckedAt = Date()
+            // 失败原因不丢弃：汇总里列出失败源及其中文原因，
+            // 不只报“x 个状态未知”。
+            if status != .active && status != .redirected, let error {
+                failures.append((updated[index].title, error))
+            }
+            healthCheckedCount += 1
         }
         appState.subscriptions = updated
         // Persist the new statuses (and pause flags) so a check survives
         // relaunch; the per-row status badge already shows failures inline.
         Store.updateSubscriptions(updated, in: modelContext)
-        let checked = updated.count - pausedCount
+        let checked = healthCheckedCount
         let okCount = updated.filter { $0.feedStatus == .active || $0.feedStatus == .redirected }.count
         let failedCount = updated.filter { $0.feedStatus == .notFound }.count
-        let unknownCount = checked - okCount - failedCount
+        let unknownCount = max(0, checked - okCount - failedCount)
         var summary = "已检查 \(checked) 个订阅：\(okCount) 个正常、\(failedCount) 个失效"
         if unknownCount > 0 { summary += "、\(unknownCount) 个状态未知" }
         if pausedCount > 0 { summary += "（\(pausedCount) 个已暂停，未检查）" }
+        if timedOut { summary += "（已达 120 秒总时限，剩余 \(healthCheckTotal - checked) 个未检查）" }
         summary += "。失效的订阅在列表中有状态徽标。"
+        if !failures.isEmpty {
+            summary += "\n失败的订阅：\n" + failures.map { "· \($0.title)：\($0.reason)" }.joined(separator: "\n")
+        }
         showNotice(title: "检查结果", message: summary)
     }
 
@@ -603,7 +677,7 @@ private struct SubscriptionRow: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if let lastCheckedAt = subscription.lastCheckedAt {
-                        Text("上次检查：\(lastCheckedAt.formatted(date: .abbreviated, time: .shortened))")
+                        Text("上次检查：\(SFDateFormatting.relativeTimestamp(lastCheckedAt))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

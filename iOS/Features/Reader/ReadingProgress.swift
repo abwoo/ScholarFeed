@@ -5,8 +5,8 @@ import SwiftUI
 /// 两件事，分开存、分开算：
 ///
 /// 1. 预计时间：纯函数，按全文/摘要字数算。中文约 400 字/分钟、
-///    英文约 200 词/分钟；结果永远是估算，UI 上必须写明
-///    “约 X 分钟（估算）”，不写成准确数字、不写成承诺。
+///    英文约 200 词/分钟；结果永远是估算，UI 上写
+///    “约 X 分钟”，不写成准确数字、不写成承诺。
 /// 2. 进度：UserDefaults 按 paperID 存（0–1 的滚动百分比 +
 ///    最后阅读时间），只存本地，不上传、不进后端、不做多设备同步。
 ///
@@ -55,11 +55,12 @@ enum ReadingTimeEstimate {
         return max(1, Int(ceil(minutes)))
     }
 
-    /// UI 上显示的文案，永远带“（估算）”。没有正文时返回 nil，
-    /// 调用方显示“暂无正文，无法估算阅读时间。”而不是编数字。
+    /// UI 上显示的文案是“约 N 分钟”（“约”字本身就是估算的意思，
+    /// 不再另加“（估算）”）。没有全文时返回 nil，
+    /// 调用方显示“暂无全文，无法估算阅读时间。”而不是编数字。
     static func estimatedLabel(for text: String?) -> String? {
         guard let minutes = estimatedMinutes(for: text) else { return nil }
-        return "约 \(minutes) 分钟（估算）"
+        return "约 \(minutes) 分钟"
     }
 }
 
@@ -158,14 +159,14 @@ enum ReadingProgressAnchor: String, CaseIterable {
 
 // MARK: - 进度条 + 预计时间（Reader 顶部）
 
-/// Reader 顶部一行：预计时间（永远带“（估算）”）+ 进度条 +
+/// Reader 顶部一行：预计时间（“约 N 分钟”）+ 进度条 +
 /// 已读百分比；进度 ≥ 0.95 时显示“已读完”。没有正文时不编
 /// 预计时间，显示无法估算的原因。
 struct ReadingProgressHeaderView: View {
     var paperID: String
     /// 摘要 + 已缓存全文拼起来的文本（Reader 算好传进来；全文
     /// 还没加载时只有摘要，估算只按摘要算——这是估算的边界，
-    /// 文案里的“（估算）”已经写明了）。
+    /// 文案里的“约”字已经写明了这一点）。
     var text: String?
     var progress: Double
 
@@ -177,7 +178,7 @@ struct ReadingProgressHeaderView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
-                    Text("暂无正文，无法估算阅读时间。")
+                    Text("暂无全文，无法估算阅读时间。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

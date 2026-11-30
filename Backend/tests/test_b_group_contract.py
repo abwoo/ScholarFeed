@@ -115,7 +115,7 @@ def test_get_missing_paper_returns_404(client):
                  "/api/v1/papers/10.1234/does-not-exist"):
         r = client.get(path)
         assert r.status_code == 404, path
-        assert r.json().get("detail") == "paper not found"
+        assert r.json().get("detail") == "找不到这篇论文"
 
 
 def test_get_existing_paper_still_200(client):

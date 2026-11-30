@@ -52,9 +52,9 @@ struct SubscriptionDetailView: View {
         Group {
             if current.feedURL == nil {
                 ContentUnavailableView {
-                    Label("暂无订阅源", systemImage: "rss")
+                    Label("暂无订阅", systemImage: "rss")
                 } description: {
-                    Text("该订阅暂无 RSS 地址，无法直接拉取文章。可在编辑里补一个订阅地址，或删除该订阅。")
+                    Text("该订阅暂无 RSS 地址，无法直接拉取论文。可在编辑里补一个订阅地址，或删除该订阅。")
                 } actions: {
                     Button("编辑订阅") { beginEdit() }
                         .buttonStyle(.borderedProminent)
@@ -78,9 +78,9 @@ struct SubscriptionDetailView: View {
                 }
             } else if papers.isEmpty {
                 ContentUnavailableView {
-                    Label("暂无文章", systemImage: "doc.text")
+                    Label("暂无论文", systemImage: "doc.text")
                 } description: {
-                    Text("该源本次未返回任何文章。")
+                    Text("该订阅本次未返回任何论文。")
                 } actions: {
                     Button("刷新") {
                         Task { await load() }
@@ -143,13 +143,10 @@ struct SubscriptionDetailView: View {
                         TextField("订阅地址", text: $editFeedURLString)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                        Text("保存后立即重新拉取验证新地址。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                     }
                     Section("分类") {
                         Picker("分类", selection: $editCollectionID) {
-                            Text("未分组").tag(UUID?.none)
+                            Text("未分类").tag(UUID?.none)
                             ForEach(appState.collections) { collection in
                                 Text(collection.name).tag(UUID?.some(collection.id))
                             }

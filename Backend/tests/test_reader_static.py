@@ -22,6 +22,7 @@ IOS = REPO / "iOS"
 
 READER = IOS / "Features/Reader/ReaderView.swift"
 COMPONENTS = IOS / "Features/Reader/ReaderComponents.swift"
+USER_FACING_ERRORS = IOS / "Core/UserFacingErrors.swift"
 STORE = IOS / "Persistence/Store.swift"
 APP = IOS / "App/ScholarFeedApp.swift"
 
@@ -134,7 +135,15 @@ def test_real_ellipsis_menu_with_validated_actions():
     assert "已下载，可离线阅读。" in src
     assert "下载失败：" in src
     # DOI 含非法字符不再静默跌回：先做路径百分号编码。
-    assert "addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)" in src
+    # （2026-11-30 细节轮：编码从 ReaderView 内联实现抽到共用的
+    # `DOIURL.encodedPath`（UserFacingErrors.swift），按 `/` 分段编码，
+    # 且 `?` / `#` 也编码——旧断言的整串 `.urlPathAllowed` 不再出现
+    # 在 ReaderView 里，新行为比旧实现更严，不断言旧写法。）
+    assert "DOIURL.url(for: doi)" in src
+    helpers = read(USER_FACING_ERRORS)
+    assert "enum DOIURL" in helpers
+    assert 'allowed.remove(charactersIn: "?#")' in helpers
+    assert "addingPercentEncoding(withAllowedCharacters: allowed)" in helpers
     # 下载无 PDF 时不再 guard-return 静默。
     assert "guard let remote = paper.pdfUrl else { return }" not in src
 

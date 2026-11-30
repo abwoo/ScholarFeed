@@ -64,14 +64,17 @@ class OpenAlexAdapter:
         try:
             _get_json(f"{BASE}?per-page=1")
             return HealthResult(source_id=self.source_id, ok=True, http_status=200, status="ok")
-        except RateLimitedError as e:
+        except RateLimitedError:
             return HealthResult(source_id=self.source_id, ok=False, http_status=429,
-                                status="rate_limited", detail=str(e))
+                                status="rate_limited", detail="OpenAlex 限流，请稍后重试")
         except urllib.error.HTTPError as e:
+            detail = ("OpenAlex 限流，请稍后重试" if e.code == 429
+                      else f"OpenAlex 健康检查失败（HTTP {e.code}）")
             return HealthResult(source_id=self.source_id, ok=False, http_status=e.code,
-                                status="rate_limited" if e.code == 429 else "error", detail=str(e))
-        except Exception as e:  # noqa: BLE001
-            return HealthResult(source_id=self.source_id, ok=False, status="error", detail=str(e))
+                                status="rate_limited" if e.code == 429 else "error", detail=detail)
+        except Exception:  # noqa: BLE001
+            return HealthResult(source_id=self.source_id, ok=False, status="error",
+                                detail="网络错误：无法连接 OpenAlex")
 
 
 def _reconstruct(inv) -> str | None:

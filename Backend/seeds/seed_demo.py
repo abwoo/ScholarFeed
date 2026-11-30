@@ -27,7 +27,7 @@ import argparse
 DEMO_SOURCES = [
     ("Nature", "rss", "https://www.nature.com/nature.rss"),
     ("Science", "rss", "https://www.science.org/action/showFeed?type=etoc&feed=rss&jc=science"),
-    ("arXiv cs.AI", "arxiv", "https://export.arxiv.org/api/query?search_query=cat:cs.AI"),
+    ("arXiv cs.AI", "arxiv", "cat:cs.AI"),
     ("bioRxiv", "rss", "https://www.biorxiv.org/rss"),
     ("PubMed: neuroscience", "pubmed", "neuroscience"),
 ]
@@ -56,29 +56,41 @@ def main() -> int:
     try:
         init_db()
     except Exception as exc:
-        print(f"数据库不可用，无法建表（请检查 DATABASE_URL 与数据库是否已启动）: {exc}")
+        print("数据库不可用，无法建表（请检查 DATABASE_URL 与数据库是否已启动）"
+              f"：错误类型 {type(exc).__name__}")
         return 1
     db = SessionLocal()
     try:
-        # Idempotent: a second --write must not mint a duplicate
-        # "Demo sources" subscription with the same 5 sources.
-        existing = db.query(Subscription).filter(
+        # Idempotent by source_id set: a second --write inserts only
+        # the demo sources that are not already stored for this user
+        # (a renamed "Demo sources" subscription must not fool the
+        # check into duplicating them).
+        existing_ids = {row[0] for row in (
+            db.query(SubscriptionSource.source_id)
+            .join(Subscription,
+                  SubscriptionSource.subscription_id == Subscription.id)
+            .filter(Subscription.user_id == args.user_id).all())}
+        missing = [(t, k, s) for t, k, s in DEMO_SOURCES
+                   if s not in existing_ids]
+        if not missing:
+            print("Demo sources 订阅源已全部存在，跳过，不重复插入。")
+            return 0
+        sub = db.query(Subscription).filter(
             Subscription.user_id == args.user_id,
             Subscription.name == "Demo sources").first()
-        if existing is not None:
-            print(f"已存在 Demo sources 订阅（id={existing.id}），跳过，不重复插入。")
-            return 0
-        sub = Subscription(user_id=args.user_id, name="Demo sources", kind="feed")
-        db.add(sub)
-        db.flush()
-        for title, kind, source_id in DEMO_SOURCES:
+        if sub is None:
+            sub = Subscription(user_id=args.user_id, name="Demo sources", kind="feed")
+            db.add(sub)
+            db.flush()
+        for title, kind, source_id in missing:
             db.add(SubscriptionSource(subscription_id=sub.id, source_type=kind,
                                       source_id=source_id, category=None))
         db.commit()
-        print(f"inserted subscription {sub.id} with {len(DEMO_SOURCES)} demo sources")
+        print(f"inserted subscription {sub.id} with {len(missing)} demo sources")
     except Exception as exc:
         db.rollback()
-        print(f"写入 demo 订阅失败（已回滚，未留半份数据）: {exc}")
+        print("写入 demo 订阅失败（已回滚，未留半份数据）"
+              f"：错误类型 {type(exc).__name__}")
         return 1
     finally:
         db.close()

@@ -274,8 +274,10 @@ class AIClient:
                 last_error = AIError(
                     "bad_response", f"AI 服务端出错（HTTP {resp.status_code}），请稍后重试。")
             elif resp.status_code >= 400:
+                # The provider's response body is never echoed: it can
+                # carry request echoes / headers. Fixed reason only.
                 raise AIError("bad_request",
-                              f"AI 请求被拒绝（HTTP {resp.status_code}）：{resp.text[:200]}")
+                              f"AI 请求被拒绝（HTTP {resp.status_code}），请检查请求参数。")
             else:
                 try:
                     data = resp.json()

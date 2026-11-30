@@ -55,8 +55,15 @@ struct ReaderView: View {
     @State private var isAddingHighlight = false
     @State private var editingHighlight: Highlight?
     @State private var highlightPendingDelete: Highlight?
+    /// Select-to-highlight double-tap guard: the @Query list refreshes
+    /// after the first insert, so a second tap within 300ms would
+    /// otherwise insert the same range+text twice.
+    @State private var lastHighlightSaveKey = ""
+    @State private var lastHighlightSaveAt = Date.distantPast
     @State private var noteText = ""
     @State private var noteSaveMessage: String?
+    @State private var notePendingDelete = false
+    @State private var isConfirmingDeletePDF = false
     @State private var translatedAbstract: String?
     @State private var translationError: String?
     @State private var isTranslating = false
@@ -69,6 +76,10 @@ struct ReaderView: View {
     @State private var aiInterpretationEngine: AIEngine?
     @State private var isLoadingInterpretation = false
     @State private var interpretationError: String?
+    // 上次解读失败是不是设备端不可用（2026-11-30 细节轮追加）：
+    // 是，才在报错区给“改用通用 API 模型解读 / 去设置里配”兜底按钮；
+    // 其它失败（超时、Key 无效、限流……）不给，避免把无关失败引向换引擎。
+    @State private var interpretationFailedOnDevice = false
     @State private var isShowingEnginePicker = false
     @State private var forceRefreshInterpretation = false
     @State private var isShowingSafari = false
@@ -82,6 +93,7 @@ struct ReaderView: View {
     // 稍后读 + 阅读进度（2026-11-30，第三档 C 组）：队列走 SwiftData
     //（StoredReadLater，与收藏互不干扰）；进度只存本地 UserDefaults。
     @State private var isInReadLater = false
+    @State private var isTogglingReadLater = false
     @State private var readingProgressValue: Double = 0
 
     /// 摘要加载分开的状态机：正文、摘要、AI 解读各管各的，
@@ -95,15 +107,11 @@ struct ReaderView: View {
 
     /// The article itself (not an export): DOI first, else the PDF / feed
     /// link. Nil when the paper has neither — nothing is invented.
-    /// DOI 先做路径百分号编码：含空格等非法字符的 DOI 原先会让
-    /// `URL(string:)` 返回 nil，静默跌回 pdfUrl，甚至两个都没有时
-    /// “打开原文”直接消失。
+    /// DOI 按段编码（`DOIURL`）：`?` / `#` 也编码，含这些字符的
+    /// DOI 原先会在 `?` / `#` 处被截断；编码失败才静默跌回 pdfUrl。
     private var articleURL: URL? {
-        if let doi = paper.doi, !doi.isEmpty {
-            let encoded = doi.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? doi
-            if let url = URL(string: "https://doi.org/\(encoded)") {
-                return url
-            }
+        if let doi = paper.doi, !doi.isEmpty, let url = DOIURL.url(for: doi) {
+            return url
         }
         return paper.pdfUrl
     }
@@ -125,7 +133,7 @@ struct ReaderView: View {
                         .id(ReadingProgressAnchor.top.rawValue)
                         .onAppear { recordReadingProgress(ReadingProgressAnchor.top.progress) }
                     // 预计时间 + 进度条（2026-11-30，第三档 C 组）：
-                    // 摘要 + 已缓存全文拼起来估算，文案永远带“（估算）”。
+                    // 摘要 + 已缓存全文拼起来估算，文案写“约 N 分钟”。
                     ReadingProgressHeaderView(
                         paperID: paper.id,
                         text: readingEstimateText,
@@ -175,18 +183,19 @@ struct ReaderView: View {
                         hasSavedNote: paperNote != nil,
                         saveMessage: noteSaveMessage,
                         onSave: { savePaperNote() },
-                        onDelete: { deletePaperNote() }
+                        onDelete: { notePendingDelete = true }
                     )
                     .id(ReadingProgressAnchor.bottom.rawValue)
                     .onAppear { recordReadingProgress(ReadingProgressAnchor.bottom.progress) }
                 }
                 .padding()
             }
+            .scrollDismissesKeyboard(.interactively)
             .onAppear {
                 restoreReadingPosition(proxy: proxy)
             }
             }
-            .navigationTitle("Reader")
+            .navigationTitle("阅读")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -202,6 +211,7 @@ struct ReaderView: View {
                         Label(isInReadLater ? "已在稍后读" : "稍后读",
                               systemImage: isInReadLater ? "clock.fill" : "clock")
                     }
+                    .disabled(isTogglingReadLater)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     // 真正的 ••• 菜单：离线下载 / 阅读 PDF / 打开原文
@@ -231,7 +241,7 @@ struct ReaderView: View {
                         }
                         if localPDFURL != nil {
                             Button("删除已下载的 PDF", role: .destructive) {
-                                deleteDownloadedPDF()
+                                isConfirmingDeletePDF = true
                             }
                         }
                     } label: {
@@ -292,6 +302,18 @@ struct ReaderView: View {
                 }
                 Button("取消", role: .cancel) { highlightPendingDelete = nil }
             }
+            .confirmationDialog("删除已下载的 PDF？", isPresented: $isConfirmingDeletePDF) {
+                Button("删除", role: .destructive) { deleteDownloadedPDF() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("只删除本机下载的 PDF 文件，论文本身与收藏不受影响。")
+            }
+            .confirmationDialog("删除整篇笔记？", isPresented: $notePendingDelete) {
+                Button("删除", role: .destructive) { deletePaperNote() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("删除后无法恢复。")
+            }
             .onAppear {
                 appState.recordRead(paper)
                 loadCachedInterpretation()
@@ -328,7 +350,7 @@ struct ReaderView: View {
                     }
                 } catch {
                     await MainActor.run {
-                        translationError = "翻译失败：\(error.localizedDescription)。可选中摘要后使用系统翻译。"
+                        translationError = "翻译失败：\(error.userFacingMessage)。可选中摘要后使用系统翻译。"
                         isTranslating = false
                     }
                 }
@@ -349,7 +371,7 @@ struct ReaderView: View {
     // 中文原因 + 重试按钮，不再无限转圈。
     private var aiSummarySection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("AI 摘要").font(.headline)
+            Text("要点摘要").font(.headline)
             AISummaryProvenanceLabel()
             switch summaryState {
             case .idle:
@@ -400,7 +422,7 @@ struct ReaderView: View {
                 }
                 interpretationFieldRow(label: "研究问题", field: interpretation.researchQuestion)
                 interpretationFieldRow(label: "逻辑链", field: interpretation.logicChain)
-                interpretationFieldRow(label: "方法深讲", field: interpretation.methodDeepDive)
+                interpretationFieldRow(label: "方法解读", field: interpretation.methodDeepDive)
                 interpretationFieldRow(label: "验证方法", field: interpretation.validationMethods)
                 interpretationFieldRow(label: "局限", field: interpretation.limitations)
                 interpretationFieldRow(label: "可借鉴点", field: interpretation.reusablePoints)
@@ -411,6 +433,26 @@ struct ReaderView: View {
                     .buttonStyle(.bordered)
             } else if let interpretationError {
                 Text(interpretationError).font(.caption).foregroundStyle(.secondary)
+                // 设备端失败兜底（2026-11-30 细节轮追加）：只在上次失败是
+                // 设备端不可用时出现。API 配齐（直连或后端）时点一下直接
+                // 用 API 引擎跑本次解读——只在用户点下的那一下才换引擎，
+                // 不自动换、不改默认引擎；没配齐时按钮进 AI 设置页去配。
+                // 报错文案本身已由 runInterpretation 的 catch 从
+                // AIClientError.onDeviceUnavailable 透传具体原因
+                // （OnDeviceUnavailableReason.message），这里不再复述。
+                if let fallbackAction = onDeviceFallbackAction {
+                    if fallbackAction == .runAPI {
+                        Button(OnDeviceFallback.buttonTitle(for: fallbackAction)) {
+                            Task { await runInterpretation(engine: .api) }
+                        }
+                        .buttonStyle(.bordered)
+                    } else {
+                        NavigationLink(OnDeviceFallback.buttonTitle(for: fallbackAction)) {
+                            AISettingsView()
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
                 Button("重试") { isShowingEnginePicker = true }
                     .buttonStyle(.bordered)
             }
@@ -425,6 +467,18 @@ struct ReaderView: View {
                 }
             }
         }
+    }
+
+    /// 设备端失败后的兜底动作（nil = 不给兜底）：只在最近一次失败是设备端
+    /// 不可用时出现；API 引擎在设置里被关掉时也不出现（用户主动关的，
+    /// 不替他开）。“API 配齐”指直连三项齐全，或后端已配（API 引擎可走后端 Key）。
+    private var onDeviceFallbackAction: OnDeviceFallback.Action? {
+        guard interpretationFailedOnDevice else { return nil }
+        let config = AIConfigStore.load()
+        return OnDeviceFallback.action(
+            apiEnabled: config.apiEnabled,
+            apiConfigured: config.isAPIConfigured,
+            backendConfigured: !appState.backendBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     @ViewBuilder
@@ -462,6 +516,9 @@ struct ReaderView: View {
     }
 
     private func runInterpretation(engine: AIEngine) async {
+        // Double-tap guard: the button is hidden while loading, but the
+        // engine picker can still fire a second run — ignore it.
+        guard !isLoadingInterpretation else { return }
         if forceRefreshInterpretation {
             AIInterpretationCache.clear(paperID: paper.id, engine: engine)
             forceRefreshInterpretation = false
@@ -475,18 +532,33 @@ struct ReaderView: View {
         }
         isLoadingInterpretation = true
         interpretationError = nil
+        interpretationFailedOnDevice = false
         defer { isLoadingInterpretation = false }
         do {
             let client = AIClient()
-            let result = try await client.interpret(
-                paper: paper, engine: engine,
-                backendBaseURL: appState.backendBaseURL)
+            // 60 秒超时（与摘要/全文/问答同款）：设备端调用此前
+            // 没有任何超时，模型卡住时整页一直转。超时给中文原因，
+            // 错误区自带“重试”按钮。
+            let result = try await withTimeout(seconds: 60) {
+                try await client.interpret(
+                    paper: paper, engine: engine,
+                    backendBaseURL: appState.backendBaseURL)
+            }
             AIInterpretationCache.save(result)
             aiInterpretation = result
             aiInterpretationEngine = engine
         } catch {
+            // 错误透传（2026-11-30 细节轮已核实接通，无需再改）：
+            // `withTimeout` 原样重抛子任务的错误，所以设备端抛出的
+            // `AIClientError.onDeviceUnavailable` 到这里仍是原类型，
+            // errorDescription 里已带具体原因（见 OnDeviceAvailability）。
+            // 这里只多记一个布尔值，供报错区的兜底按钮判断用。
+            if let clientError = error as? AIClientError,
+               case .onDeviceUnavailable = clientError {
+                interpretationFailedOnDevice = true
+            }
             interpretationError = (error as? LocalizedError)?.errorDescription
-                ?? "解读失败：\(error.localizedDescription)"
+                ?? "解读失败：\(error.userFacingMessage)"
         }
     }
 
@@ -514,7 +586,7 @@ struct ReaderView: View {
                 summaryState = .failed("摘要暂不可用：这篇论文没有摘要可供抽取。")
             }
         } catch {
-            summaryState = .failed("摘要加载失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)")
+            summaryState = .failed("摘要加载失败：\(error.userFacingMessage)")
         }
     }
 
@@ -524,8 +596,6 @@ struct ReaderView: View {
             if isDownloading {
                 ProgressView("正在下载 PDF…")
                     .font(.caption)
-            } else if localPDFURL != nil {
-                Text("已下载，可离线阅读。").font(.caption).foregroundStyle(.secondary)
             } else if paper.pdfUrl == nil {
                 Text("这篇论文没有提供 PDF。")
                     .font(.caption).foregroundStyle(.secondary)
@@ -610,8 +680,11 @@ struct ReaderView: View {
                 return temp
             }
             let fileName = Deduplication.normalisedTitle(paper.title) + ".pdf"
-            let destination = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-                .appendingPathComponent(fileName)
+            guard let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+                noticeMessage = "下载失败：找不到本地文档目录，请稍后重试。"
+                return
+            }
+            let destination = documents.appendingPathComponent(fileName)
             if FileManager.default.fileExists(atPath: destination.path) {
                 try FileManager.default.removeItem(at: destination)
             }
@@ -619,7 +692,7 @@ struct ReaderView: View {
             appState.downloadedPaperIDs.insert(paper.id)
             noticeMessage = "已下载，可离线阅读。"
         } catch {
-            noticeMessage = "下载失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)"
+            noticeMessage = "下载失败：\(error.userFacingMessage)"
         }
     }
 
@@ -671,14 +744,25 @@ struct ReaderView: View {
     /// identical highlight on the same range is not stacked twice.
     private func saveHighlightFromSelection(range: NSRange, text: String) {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        if highlights.contains(where: { $0.text == text && $0.rangeLocation == range.location }) { return }
+        // Same range+text twice within 300ms is one tap, not two
+        // highlights: the @Query list has not refreshed yet after the
+        // first insert, so the stored-highlights check below cannot
+        // see it. The local key catches the repeat.
+        let saveKey = "\(range.location)-\(range.length)-\(text)"
+        let now = Date()
+        if saveKey == lastHighlightSaveKey, now.timeIntervalSince(lastHighlightSaveAt) < 0.3 {
+            return
+        }
+        lastHighlightSaveKey = saveKey
+        lastHighlightSaveAt = now
+        if highlights.contains(where: { $0.text == text && $0.rangeLocation == range.location && $0.rangeLength == range.length }) { return }
         let highlight = Highlight(paperID: paper.id, text: text,
                                   rangeLocation: range.location, rangeLength: range.length)
         modelContext.insert(StoredHighlight(highlight: highlight))
         do {
             try modelContext.save()
         } catch {
-            noticeMessage = "高亮保存失败：\(error.localizedDescription)，请重试。"
+            noticeMessage = "高亮保存失败：\(error.userFacingMessage)，请重试。"
         }
     }
 
@@ -689,21 +773,22 @@ struct ReaderView: View {
             try modelContext.save()
             isAddingHighlight = false
         } catch {
-            noticeMessage = "高亮保存失败：\(error.localizedDescription)，请重试。"
+            noticeMessage = "高亮保存失败：\(error.userFacingMessage)，请重试。"
         }
     }
 
     private func updateHighlight(_ highlight: Highlight, text: String, note: String?) {
-        if Store.updateHighlight(id: highlight.id, text: text, note: note, in: modelContext) {
+        switch Store.updateHighlight(id: highlight.id, text: text, note: note, in: modelContext) {
+        case .success:
             editingHighlight = nil
-        } else {
-            noticeMessage = "高亮更新失败：找不到这条高亮，请重试。"
+        case .failure(let error):
+            noticeMessage = "高亮更新失败：\(error.errorDescription ?? error.userFacingMessage)"
         }
     }
 
     private func deleteHighlight(_ highlight: Highlight) {
-        if !Store.deleteHighlight(id: highlight.id, in: modelContext) {
-            noticeMessage = "高亮删除失败：找不到这条高亮，请重试。"
+        if case .failure(let error) = Store.deleteHighlight(id: highlight.id, in: modelContext) {
+            noticeMessage = "高亮删除失败：\(error.errorDescription ?? error.userFacingMessage)"
         }
     }
 
@@ -713,26 +798,28 @@ struct ReaderView: View {
             noteSaveMessage = "笔记为空，无需保存。"
             return
         }
-        if Store.savePaperNote(PaperNote(paperID: paper.id, body: body), in: modelContext) {
+        switch Store.savePaperNote(PaperNote(paperID: paper.id, body: body), in: modelContext) {
+        case .success:
             noteSaveMessage = "笔记已保存，重启后还在。"
-        } else {
-            noteSaveMessage = "笔记保存失败，请重试。"
+        case .failure(let error):
+            noteSaveMessage = "笔记保存失败：\(error.errorDescription ?? error.userFacingMessage)"
         }
     }
 
     private func deletePaperNote() {
-        if Store.deletePaperNote(paperID: paper.id, in: modelContext) {
+        switch Store.deletePaperNote(paperID: paper.id, in: modelContext) {
+        case .success:
             noteText = ""
             noteSaveMessage = "笔记已删除。"
-        } else {
-            noteSaveMessage = "笔记删除失败，请重试。"
+        case .failure(let error):
+            noteSaveMessage = "笔记删除失败：\(error.errorDescription ?? error.userFacingMessage)"
         }
     }
 
     // MARK: - 稍后读 + 阅读进度（2026-11-30，第三档 C 组）
 
     /// 预计时间的文本来源：摘要 + 已缓存的全文（全文还没加载时
-    /// 只有摘要，估算只按摘要算；文案里的“（估算）”已写明边界）。
+    /// 只有摘要，估算只按摘要算；文案里的“约”字已写明这是估算，不是准确数字）。
     private var readingEstimateText: String {
         var parts: [String] = []
         if let abstract = paper.abstract, !abstract.isEmpty { parts.append(abstract) }
@@ -746,17 +833,22 @@ struct ReaderView: View {
     /// 从 Today 还是 Library 打开的；Today / Library 的行加入
     /// 时传真实来源（见 ReadLaterView 与汇报里的接入代码）。
     private func toggleReadLater() {
+        guard !isTogglingReadLater else { return }
+        isTogglingReadLater = true
+        defer { isTogglingReadLater = false }
         if isInReadLater {
-            if Store.removeFromReadLater(paperID: paper.id, in: modelContext) {
+            switch Store.removeFromReadLater(paperID: paper.id, in: modelContext) {
+            case .success:
                 isInReadLater = false
-            } else {
-                noticeMessage = "移出稍后读失败，请重试。"
+            case .failure(let error):
+                noticeMessage = "移出稍后读失败：\(error.errorDescription ?? error.userFacingMessage)"
             }
         } else {
-            if Store.addToReadLater(paper, source: .today, in: modelContext) {
+            switch Store.addToReadLater(paper, source: .today, in: modelContext) {
+            case .success:
                 isInReadLater = true
-            } else {
-                noticeMessage = "加入稍后读失败，请重试。"
+            case .failure(let error):
+                noticeMessage = "加入稍后读失败：\(error.errorDescription ?? error.userFacingMessage)"
             }
         }
     }

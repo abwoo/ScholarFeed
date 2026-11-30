@@ -120,7 +120,7 @@ struct ScholarFeedApp: App {
             // in practice; try! keeps the return non-optional instead of
             // inventing a third failure path that has no container at all.
             let fallback = try! ModelContainer(for: schema, configurations: [memoryConfiguration])
-            var message = "数据库升级失败，已保留旧数据，未删除任何内容。本次启动使用临时内存数据，订阅与收藏不会显示；重启 App 会再次尝试升级。请勿卸载 App（卸载会删除旧数据库）。（\(error.localizedDescription)）"
+            var message = "数据库升级失败，已保留旧数据，未删除任何内容。本次启动使用临时内存数据，订阅与收藏不会显示；重启 App 会再次尝试升级。请勿卸载 App（卸载会删除旧数据库）。（\(error.userFacingMessage)）"
             if !backupMade {
                 message += "注意：本次启动未能创建备份，旧数据仍在原位置，未删除。"
             }

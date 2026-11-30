@@ -25,6 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from api.deps import get_db
+from api.errors import PAPER_NOT_FOUND
 from api.routers.papers import public_id, resolve_paper
 from ingestion import citations
 from models import Paper
@@ -35,7 +36,7 @@ router = APIRouter()
 def _paper_or_404(db: Session, paper_id: str) -> Paper:
     p = resolve_paper(db, paper_id)
     if p is None:
-        raise HTTPException(status_code=404, detail="paper not found")
+        raise HTTPException(status_code=404, detail=PAPER_NOT_FOUND)
     return p
 
 

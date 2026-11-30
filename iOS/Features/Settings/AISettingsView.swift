@@ -23,6 +23,11 @@ struct AISettingsView: View {
 
     @State private var apiKeyInput = ""
     @State private var keyMessage: String?
+    @State private var isConfirmingClearKey = false
+    // 设备端可用性快照（2026-11-30 细节轮）：打开设置页时读一次，
+    // 从系统设置回来（scenePhase 回到 .active）时重读。
+    @State private var onDeviceStatus = OnDeviceAvailability(isAvailable: false, reason: nil)
+    @Environment(\.scenePhase) private var scenePhase
 
     private var defaultEngine: AIEngine {
         AIEngine(rawValue: storedDefaultEngineRaw) ?? .onDevice
@@ -61,11 +66,7 @@ struct AISettingsView: View {
                     }
                     Spacer()
                     Button("清除 Key", role: .destructive) {
-                        if AIConfigStore.deleteAPIKey() {
-                            keyMessage = "Key 已清除。"
-                        } else {
-                            keyMessage = "无已保存的 Key。"
-                        }
+                        isConfirmingClearKey = true
                     }
                     .disabled(!hasAPIKey)
                 }
@@ -77,6 +78,20 @@ struct AISettingsView: View {
             }
             Section("引擎") {
                 Toggle("设备端（Apple Intelligence）", isOn: $storedOnDeviceEnabled)
+                // 设备端状态行（2026-11-30 细节轮）：可用 / 不可用 + 具体原因 + 该怎么办，
+                // 不只留一个开关。原因文案与 interpretOnDevice / Reader 报错共用同一份。
+                // “重新检查”按钮（细节轮追加）：点一下当场重读 availability——
+                // 模型刚下好、刚在系统设置里打开开关时，不用退出重进本页。
+                HStack(alignment: .top) {
+                    Text("设备端状态：\(onDeviceStatus.statusLine)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("重新检查") {
+                        Task { await recheckOnDeviceStatus() }
+                    }
+                    .font(.caption)
+                }
                 Toggle("通用 API 模型", isOn: $storedAPIEnabled)
                 Picker("默认引擎", selection: Binding(
                     get: { storedDefaultEngineRaw },
@@ -86,9 +101,14 @@ struct AISettingsView: View {
                         Text(engine.displayName).tag(engine.rawValue)
                     }
                 }
-                Text("设备端：\(AIEngine.onDevice.capabilityNote)通用 API 模型：\(AIEngine.api.capabilityNote)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("设备端：\(AIEngine.onDevice.capabilityNote)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("通用 API 模型：\(AIEngine.api.capabilityNote)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 if !storedOnDeviceEnabled && !storedAPIEnabled {
                     Text("两条引擎都已关闭：Reader 将只显示抽取式摘要，不调用任何模型。")
                         .font(.caption)
@@ -103,5 +123,35 @@ struct AISettingsView: View {
         }
         .navigationTitle("AI 解读")
         .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("清除 API Key？", isPresented: $isConfirmingClearKey) {
+            Button("清除", role: .destructive) {
+                if AIConfigStore.deleteAPIKey() {
+                    keyMessage = "Key 已清除。"
+                } else {
+                    keyMessage = "无已保存的 Key。"
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("清除后需重新粘贴 Key 才能使用通用 API 模型。")
+        }
+        .task { await refreshOnDeviceStatus() }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                Task { await refreshOnDeviceStatus() }
+            }
+        }
+    }
+
+    /// 重读设备端可用性（打开设置页时一次，从系统设置回来时再读一次）。
+    private func refreshOnDeviceStatus() async {
+        onDeviceStatus = await OnDeviceAvailability.current()
+    }
+
+    /// “重新检查”按钮：先回到“正在检查…”再当场重读 availability，
+    /// 让用户看到这次是刚读的，不是进页时那次的旧快照。
+    private func recheckOnDeviceStatus() async {
+        onDeviceStatus = OnDeviceAvailability(isAvailable: false, reason: nil)
+        await refreshOnDeviceStatus()
     }
 }

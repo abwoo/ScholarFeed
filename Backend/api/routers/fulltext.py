@@ -20,17 +20,23 @@ same as the papers router.
 """
 from __future__ import annotations
 
+import logging
+
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from api.deps import get_db
+from api.errors import PAPER_NOT_FOUND
 from api.routers.papers import public_id, resolve_paper
 from ingestion import fulltext
 from models import Paper
 from plugins.errors import PluginNotConnectedError
 
 router = APIRouter()
+
+logger = logging.getLogger(__name__)
 
 _NO_HTML_NOTE = ("仅 HTML 全文可提取图表：PDF 的图片无法从正文中列出，"
                  "Exa 返回的纯文本也没有图表；当前论文没有可用的 HTML 全文。")
@@ -43,7 +49,7 @@ class FetchFullTextBody(BaseModel):
 def _paper_or_404(db: Session, paper_id: str) -> Paper:
     p = resolve_paper(db, paper_id)
     if p is None:
-        raise HTTPException(status_code=404, detail="paper not found")
+        raise HTTPException(status_code=404, detail=PAPER_NOT_FOUND)
     return p
 
 
@@ -57,6 +63,18 @@ def _fetch_or_502(paper: Paper, db: Session, *, allow_exa: bool,
                                         allow_exa=allow_exa, force=force)
     except PluginNotConnectedError as e:
         raise HTTPException(status_code=502, detail=str(e)) from e
+    except httpx.HTTPError as e:
+        # Non-Exa network failure inside the pipeline: 502 + a fixed
+        # Chinese reason; the raw exception stays in the server log.
+        logger.warning("全文获取网络失败：%s", type(e).__name__)
+        raise HTTPException(
+            status_code=502,
+            detail="全文获取失败：网络错误，请稍后重试。") from e
+    except Exception as e:  # noqa: BLE001 - pipeline must not leak a 500
+        logger.warning("全文获取失败：%s", type(e).__name__)
+        raise HTTPException(
+            status_code=502,
+            detail="全文获取失败，请稍后重试。") from e
 
 
 def _full_text_payload(paper: Paper, result: fulltext.FullTextResult) -> dict:

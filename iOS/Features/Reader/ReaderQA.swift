@@ -87,6 +87,7 @@ struct PaperQASection: View {
     @State private var entries: [PaperQAEntry] = []
     @State private var isAsking = false
     @State private var errorMessage: String?
+    @FocusState private var isQuestionFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -99,6 +100,7 @@ struct PaperQASection: View {
             TextField("问这篇论文…", text: $question, axis: .vertical)
                 .lineLimit(1...4)
                 .textFieldStyle(.roundedBorder)
+                .focused($isQuestionFocused)
                 .disabled(isAsking)
             if isAsking {
                 ProgressView("正在问这篇…").font(.caption)
@@ -107,7 +109,13 @@ struct PaperQASection: View {
             }
             Button("问这篇") { Task { await ask() } }
                 .buttonStyle(.borderedProminent)
-                .disabled(isAsking)
+                .disabled(isAsking || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") { isQuestionFocused = false }
+            }
         }
         .onAppear {
             entries = PaperQAStore.load(paperID: paper.id)
@@ -127,7 +135,7 @@ struct PaperQASection: View {
                     Text("“\(quote)”").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Text("模型：\(entry.model.isEmpty ? "未知" : entry.model) · 依据：\(entry.basisLabel) · \(entry.askedAt, style: .date)")
+            Text("模型：\(entry.model.isEmpty ? "未知" : entry.model) · 依据：\(entry.basisLabel) · \(SFDateFormatting.dateString(entry.askedAt))")
                 .font(.caption2).foregroundStyle(.tertiary)
         }
         .padding(12)
@@ -172,19 +180,29 @@ struct PaperQASection: View {
                 errorMessage = "问答失败：后端找不到这篇论文（404）。"
             case .badStatus(let code) where code == 400:
                 errorMessage = "问答失败：后端无法定位这篇论文（400），请检查这篇论文是否已在后端入库。"
-            case .badStatus(let code) where code == 503:
-                errorMessage = "问答不可用：后端未配置 AI Key。请在后端设置 AI Key，或在设置 → AI 解读里配自己的 Key。"
-            case .badStatus(let code) where code == 429:
+            case .unauthorized:
+                errorMessage = "问答失败：后端返回 401（未授权），请检查后端配置，稍后重试。"
+            case .rateLimited:
                 errorMessage = "问答失败：AI 请求过于频繁（429），请稍等片刻再试。"
-            case .badStatus(let code) where code == 504:
+            case .serverError(let code) where code == 503:
+                errorMessage = "问答不可用：后端未配置 AI Key。请在后端设置 AI Key，或在设置 → AI 解读里配自己的 Key。"
+            case .serverError(let code) where code == 502:
+                errorMessage = "问答失败：后端 AI 暂不可用（502），请稍后重试。"
+            case .serverError(let code) where code == 500:
+                errorMessage = "问答失败：后端出错（500），请稍后重试。"
+            case .serverError(let code) where code == 504:
                 errorMessage = "问答超时（504），请检查网络后重试。"
+            case .timeout:
+                errorMessage = "问答超时，请检查网络后重试。"
+            case .offline:
+                errorMessage = "问答失败：无网络连接，请检查网络后重试。"
             case .badStatus(let code):
                 errorMessage = "问答失败：后端返回 HTTP \(code)。"
             default:
-                errorMessage = "问答失败：\(error.errorDescription ?? error.localizedDescription)"
+                errorMessage = "问答失败：\(error.errorDescription ?? error.userFacingMessage)"
             }
         } catch {
-            errorMessage = "问答失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)"
+            errorMessage = "问答失败：\(error.userFacingMessage)"
         }
     }
 }

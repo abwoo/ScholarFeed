@@ -24,10 +24,16 @@ actor RSSClient {
 
         var errorDescription: String? {
             switch self {
-            case .invalidURL: return "Feed URL is invalid."
-            case .badStatus(let code): return "Feed returned HTTP \(code)."
-            case .unsupportedFormat: return "Feed is not RSS, Atom or JSON Feed."
-            case .parseFailed(let detail): return "Could not parse feed: \(detail)"
+            case .invalidURL: return "订阅地址无效，请检查订阅地址。"
+            case .badStatus(let code):
+                switch code {
+                case 429: return "该订阅限流，请稍后再试。"
+                case 401, 403: return "该订阅需要登录或权限，请检查订阅地址或登录状态。"
+                case 500...599: return "服务器故障（HTTP \(code)），请稍后重试。"
+                default: return "该订阅返回 HTTP \(code)，请稍后重试。"
+                }
+            case .unsupportedFormat: return "该订阅不是 RSS、Atom 或 JSON Feed 格式。"
+            case .parseFailed(let detail): return "解析失败：\(detail)"
             }
         }
 
@@ -36,12 +42,7 @@ actor RSSClient {
         /// came back empty instead of showing a silent blank list.
         /// Network failures are reported by the caller, not here.
         var chineseDescription: String {
-            switch self {
-            case .invalidURL: return "订阅地址无效"
-            case .badStatus(let code): return "该源返回 HTTP \(code)"
-            case .unsupportedFormat: return "该源不是 RSS、Atom 或 JSON Feed 格式"
-            case .parseFailed(let detail): return "解析失败：\(detail)"
-            }
+            errorDescription ?? "解析失败，请稍后重试。"
         }
     }
 
@@ -70,16 +71,23 @@ actor RSSClient {
             // ATS (NSAllowsArbitraryLoads=false) blocks cleartext http
             // feeds. Say so in Chinese instead of surfacing the English
             // system text as a generic "网络失败".
-            return ([], .unknown, "该源使用不安全的 http 地址，已被系统拦截（App Transport Security），请改用 https 地址")
+            return ([], .unknown, "该订阅使用不安全的 http 地址，已被系统拦截（App Transport Security），请改用 https 地址")
         } catch {
-            return ([], .unknown, "网络失败：\(error.localizedDescription)")
+            return ([], .unknown, "网络失败：\(error.userFacingMessage)")
         }
         if let http = response as? HTTPURLResponse {
             if http.statusCode == 404 {
-                return ([], .notFound, "该源返回 HTTP 404，源地址不存在或已失效")
+                return ([], .notFound, "该订阅返回 HTTP 404，订阅地址不存在或已失效")
             }
             if !(200..<300).contains(http.statusCode) {
-                return ([], .unknown, "该源返回 HTTP \(http.statusCode)")
+                let reason: String
+                switch http.statusCode {
+                case 429: reason = "该订阅限流，请稍后再试"
+                case 401, 403: reason = "该订阅需要登录或权限，请检查订阅地址或登录状态"
+                case 500...599: reason = "服务器故障（HTTP \(http.statusCode)），请稍后重试"
+                default: reason = "该订阅返回 HTTP \(http.statusCode)"
+                }
+                return ([], .unknown, reason)
             }
         }
         do {
@@ -88,13 +96,13 @@ actor RSSClient {
             let sorted = Deduplication.deduplicate(papers)
                 .sorted(by: { ($0.publishedAt ?? .distantPast) > ($1.publishedAt ?? .distantPast) })
             if sorted.isEmpty {
-                return ([], status, "该源本次未返回任何文章")
+                return ([], status, "该订阅本次未返回任何论文")
             }
             return (sorted, status, nil)
         } catch let feedError as FeedError {
             return ([], .unknown, feedError.chineseDescription)
         } catch {
-            return ([], .unknown, "解析失败：\(error.localizedDescription)")
+            return ([], .unknown, "解析失败：\(error.userFacingMessage)")
         }
     }
 }
@@ -123,7 +131,7 @@ final class FeedParser: NSObject, XMLParserDelegate, @unchecked Sendable {
         let xml = XMLParser(data: data)
         xml.delegate = self
         guard xml.parse() else {
-            throw RSSClient.FeedError.parseFailed(parseError?.localizedDescription ?? "XML parse failed")
+            throw RSSClient.FeedError.parseFailed(parseError?.userFacingMessage ?? "XML 解析失败，文件损坏或格式不正确")
         }
         if let error = parseError { throw error }
         return papers
@@ -148,7 +156,10 @@ final class FeedParser: NSObject, XMLParserDelegate, @unchecked Sendable {
         let feed = try JSONDecoder().decode(JSONFeed.self, from: data)
         let formatter = ISO8601DateFormatter()
         return feed.items.compactMap { item in
-            guard let title = item.title, !title.isEmpty else { return nil }
+            guard let rawTitle = item.title, !rawTitle.isEmpty else { return nil }
+            // JSON Feed 的标题/摘要是本地解析路径，后端不覆盖：
+            // 标题解一次 HTML 实体，摘要去标签并解实体。
+            let title = rawTitle.htmlDecoded
             let authors = (item.authors ?? []).compactMap { $0.name }.map {
                 Author(givenName: nil, familyName: $0, affiliation: nil, orcid: nil)
             }
@@ -159,12 +170,12 @@ final class FeedParser: NSObject, XMLParserDelegate, @unchecked Sendable {
                 doi: nil, pmid: nil, arxivId: nil,
                 journal: sourceTitle,
                 publishedAt: item.date_published.flatMap(formatter.date(from:)),
-                abstract: item.summary ?? item.content_text,
+                abstract: (item.summary ?? item.content_text)?.strippingHTML,
                 keywords: [],
                 source: sourceTitle,
                 sourceType: sourceType,
                 openAccess: false,
-                pdfUrl: item.url.flatMap(URL.init(string:)),
+                pdfUrl: item.url.flatMap(SafeURL.url(from:)),
                 imageURL: item.image.flatMap(Self.imageURL(from:)),
                 versions: []
             )
@@ -174,7 +185,7 @@ final class FeedParser: NSObject, XMLParserDelegate, @unchecked Sendable {
     /// Accepts only http(s) image URLs: a feed that hands back a relative
     /// path, a data: URI or a non-image URL must not become a Paper image.
     static func imageURL(from string: String) -> URL? {
-        guard let url = URL(string: string),
+        guard let url = SafeURL.url(from: string),
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
         return url
     }
@@ -273,7 +284,11 @@ final class FeedParser: NSObject, XMLParserDelegate, @unchecked Sendable {
     }
 
     private func makePaper(from item: [String: String]) -> Paper? {
-        guard let title = item["title"], !title.isEmpty else { return nil }
+        guard let rawTitle = item["title"], !rawTitle.isEmpty else { return nil }
+        // XMLParser 已解标准实体；再解一次只处理双重编码的实体，
+        // 正常标题不受影响。摘要常是 CDATA 包的 HTML：去标签并解实体，
+        // 不把 <p> 标签原样显示。
+        let title = rawTitle.htmlDecoded
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
@@ -293,12 +308,12 @@ final class FeedParser: NSObject, XMLParserDelegate, @unchecked Sendable {
             doi: nil, pmid: nil, arxivId: nil,
             journal: sourceTitle,
             publishedAt: date,
-            abstract: item["abstract"],
+            abstract: item["abstract"]?.strippingHTML,
             keywords: [],
             source: sourceTitle,
             sourceType: sourceType,
             openAccess: false,
-            pdfUrl: item["link"].flatMap(URL.init(string:)),
+            pdfUrl: item["link"].flatMap(SafeURL.url(from:)),
             imageURL: imageURL,
             versions: []
         )

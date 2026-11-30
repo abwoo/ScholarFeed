@@ -9,10 +9,11 @@ if it contains slashes) or a bare integer db id.
 """
 import re as _re
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from api.deps import get_db
+from api.errors import PAPER_NOT_FOUND, READ_STATUS_INVALID, SUBSCRIPTION_NOT_FOUND
 from models import Paper, ReadingState
 
 router = APIRouter()
@@ -75,7 +76,8 @@ def resolve_paper(db: Session, paper_id: str) -> Paper | None:
 
 
 @router.get("/")
-def list_papers(limit: int = 20, offset: int = 0, read_status: str = "all",
+def list_papers(limit: int = Query(20, ge=1, le=100),
+                offset: int = Query(0, ge=0), read_status: str = "all",
                 subscription_id: str | None = None, user_id: int = 1,
                 db: Session = Depends(get_db)):
     """List papers, newest first.
@@ -91,8 +93,7 @@ def list_papers(limit: int = 20, offset: int = 0, read_status: str = "all",
     404s, a raw URL that matches nothing returns [].
     """
     if read_status not in ("all", "read", "unread"):
-        raise HTTPException(status_code=400,
-                            detail="read_status must be all, read or unread")
+        raise HTTPException(status_code=400, detail=READ_STATUS_INVALID)
     q = db.query(Paper)
     if subscription_id:
         from api.routers.subscriptions import resolve_subscription, subscription_source_ids
@@ -102,20 +103,18 @@ def list_papers(limit: int = 20, offset: int = 0, read_status: str = "all",
         else:
             sub = resolve_subscription(db, user_id, ident)
             if sub is None:
-                raise HTTPException(status_code=404, detail="subscription not found")
+                raise HTTPException(status_code=404, detail=SUBSCRIPTION_NOT_FOUND)
             wanted = subscription_source_ids(sub)
         q = q.filter(Paper.source_id.in_(wanted))
+    read_ids = {r[0] for r in db.query(ReadingState.paper_id).filter(
+        ReadingState.user_id == user_id, ReadingState.read == True).all()}  # noqa: E712
     if read_status != "all":
-        read_ids = {r[0] for r in db.query(ReadingState.paper_id).filter(
-            ReadingState.user_id == user_id, ReadingState.read == True).all()}  # noqa: E712
         if read_status == "read":
             # No read rows at all: match nothing (ids are positive).
             q = q.filter(Paper.id.in_(read_ids)) if read_ids else q.filter(Paper.id == -1)
         else:
             q = q.filter(~Paper.id.in_(read_ids)) if read_ids else q
     rows = q.order_by(Paper.published_date.desc()).limit(limit).offset(offset).all()
-    read_ids = {r[0] for r in db.query(ReadingState.paper_id).filter(
-        ReadingState.user_id == user_id, ReadingState.read == True).all()}  # noqa: E712
     return [paper_to_dict(p, read=(p.id in read_ids)) for p in rows]
 
 
@@ -152,19 +151,22 @@ def mark_all_read(subscription_id: str | None = None, user_id: int = 1,
         else:
             sub = resolve_subscription(db, user_id, ident)
             if sub is None:
-                raise HTTPException(status_code=404, detail="subscription not found")
+                raise HTTPException(status_code=404, detail=SUBSCRIPTION_NOT_FOUND)
             wanted = subscription_source_ids(sub)
         q = q.filter(Paper.source_id.in_(wanted))
     paper_ids = [r[0] for r in q.with_entities(Paper.id).all()]
     already = {r[0] for r in db.query(ReadingState.paper_id).filter(
         ReadingState.user_id == user_id, ReadingState.read == True).all()}  # noqa: E712
+    # Batch upsert: one query for the existing rows, then one commit —
+    # no per-paper SELECT in the loop.
+    existing = {r.paper_id: r for r in db.query(ReadingState).filter(
+        ReadingState.user_id == user_id,
+        ReadingState.paper_id.in_(paper_ids)).all()} if paper_ids else {}
     marked = 0
     for pid in paper_ids:
         if pid in already:
             continue
-        row = (db.query(ReadingState)
-               .filter(ReadingState.user_id == user_id,
-                       ReadingState.paper_id == pid).first())
+        row = existing.get(pid)
         if row is None:
             db.add(ReadingState(user_id=user_id, paper_id=pid, read=True))
         else:
@@ -178,7 +180,7 @@ def mark_all_read(subscription_id: str | None = None, user_id: int = 1,
 def mark_paper_read(paper_id: str, user_id: int = 1, db: Session = Depends(get_db)):
     p = resolve_paper(db, paper_id)
     if not p:
-        raise HTTPException(status_code=404, detail="paper not found")
+        raise HTTPException(status_code=404, detail=PAPER_NOT_FOUND)
     return _set_read(db, user_id, p, True)
 
 
@@ -186,7 +188,7 @@ def mark_paper_read(paper_id: str, user_id: int = 1, db: Session = Depends(get_d
 def mark_paper_unread(paper_id: str, user_id: int = 1, db: Session = Depends(get_db)):
     p = resolve_paper(db, paper_id)
     if not p:
-        raise HTTPException(status_code=404, detail="paper not found")
+        raise HTTPException(status_code=404, detail=PAPER_NOT_FOUND)
     return _set_read(db, user_id, p, False)
 
 
@@ -297,7 +299,7 @@ def summary_for_paper(p: Paper) -> dict:
 def _get_summary_or_404(paper_id: str, db: Session) -> dict:
     p = resolve_paper(db, paper_id)
     if not p:
-        raise HTTPException(status_code=404, detail="paper not found")
+        raise HTTPException(status_code=404, detail=PAPER_NOT_FOUND)
     return summary_for_paper(p)
 
 
@@ -316,7 +318,7 @@ def post_paper_summary(paper_id: str, db: Session = Depends(get_db)):
 def get_paper(paper_id: str, user_id: int = 1, db: Session = Depends(get_db)):
     p = resolve_paper(db, paper_id)
     if not p:
-        raise HTTPException(status_code=404, detail="paper not found")
+        raise HTTPException(status_code=404, detail=PAPER_NOT_FOUND)
     row = (db.query(ReadingState)
            .filter(ReadingState.user_id == user_id,
                    ReadingState.paper_id == p.id).first())

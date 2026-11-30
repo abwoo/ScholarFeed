@@ -13,16 +13,18 @@ struct ContentView: View {
             get: { appState.selectedTab },
             set: { appState.selectedTab = $0 }
         )) {
-            Tab("Today", systemImage: "sun.max", value: AppState.Tab.today) {
+            Tab("今日", systemImage: "sun.max", value: AppState.Tab.today) {
                 TodayView()
             }
-            Tab("Feeds", systemImage: "list.bullet.rectangle", value: AppState.Tab.feeds) {
+            Tab("订阅", systemImage: "list.bullet.rectangle", value: AppState.Tab.feeds) {
+                // Unread badge: hidden when 0 (a "0" badge is noise).
                 FeedsView()
+                    .badge(appState.totalUnread == 0 ? nil : Text("\(appState.totalUnread)"))
             }
-            Tab("Search", systemImage: "magnifyingglass", value: AppState.Tab.search) {
+            Tab("搜索", systemImage: "magnifyingglass", value: AppState.Tab.search) {
                 SearchView()
             }
-            Tab("Library", systemImage: "books.vertical", value: AppState.Tab.library) {
+            Tab("文库", systemImage: "books.vertical", value: AppState.Tab.library) {
                 LibraryView()
             }
         }

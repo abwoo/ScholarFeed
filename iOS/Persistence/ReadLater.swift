@@ -61,7 +61,7 @@ extension Store {
     /// 注意：只写 `StoredReadLater`，不碰收藏与已读状态。
     @MainActor
     @discardableResult
-    static func addToReadLater(_ paper: Paper, source: ReadLaterSource, in context: ModelContext) -> Bool {
+    static func addToReadLater(_ paper: Paper, source: ReadLaterSource, in context: ModelContext) -> Result<Void, StoreError> {
         let paperID = paper.id
         let descriptor = FetchDescriptor<StoredReadLater>(predicate: #Predicate { $0.paperID == paperID })
         if let row = try? context.fetch(descriptor).first {
@@ -72,26 +72,26 @@ extension Store {
         }
         do {
             try context.save()
-            return true
+            return .success(())
         } catch {
-            return false
+            return .failure(.saveFailed)
         }
     }
 
-    /// 移出稍后读队列（左滑删除、或“移到已读”走的也是这一步）。
+    /// 移出稍后读队列（左滑删除、或“标为已读”走的也是这一步）。
     /// 返回 false 表示队列里本来就没有这一篇。只删队列行，不删
     /// 论文、不改收藏与已读状态。
     @MainActor
     @discardableResult
-    static func removeFromReadLater(paperID: String, in context: ModelContext) -> Bool {
+    static func removeFromReadLater(paperID: String, in context: ModelContext) -> Result<Void, StoreError> {
         let descriptor = FetchDescriptor<StoredReadLater>(predicate: #Predicate { $0.paperID == paperID })
-        guard let row = try? context.fetch(descriptor).first else { return false }
+        guard let row = try? context.fetch(descriptor).first else { return .failure(.notFound("稍后读里的这篇")) }
         context.delete(row)
         do {
             try context.save()
-            return true
+            return .success(())
         } catch {
-            return false
+            return .failure(.saveFailed)
         }
     }
 
@@ -122,14 +122,14 @@ extension Store {
         fetchReadLater(in: context).count
     }
 
-    /// “读完，移到已读”：先把这一篇移出队列，再按正常打开的口径
+    /// “读完，标为已读”：先把这一篇移出队列，再按正常打开的口径
     /// 标已读（`markPaperRead`，同时进阅读历史的口径与
     /// AppState.recordRead 一致）。返回 false 表示队列里本来就
     /// 没有这一篇，此时已读状态也不动。
     @MainActor
     @discardableResult
     static func markReadLaterDone(_ paper: Paper, in context: ModelContext) -> Bool {
-        guard removeFromReadLater(paperID: paper.id, in: context) else { return false }
+        guard case .success = removeFromReadLater(paperID: paper.id, in: context) else { return false }
         _ = markPaperRead(paper, in: context)
         return true
     }

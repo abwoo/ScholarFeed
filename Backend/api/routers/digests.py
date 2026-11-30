@@ -11,10 +11,11 @@ generate_daily_digest, scheduler/tasks.py, daily 08:30 Asia/Shanghai beat;
 an empty library or an empty window persists an explicitly empty digest,
 never old papers passed off as today's).
 """
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from api.deps import get_db
+from api.errors import DIGEST_NOT_FOUND
 from api.routers.papers import paper_to_dict, public_id
 from models import Digest, Paper
 
@@ -33,15 +34,14 @@ def _date_str(d: Digest) -> str:
 
 
 def digest_to_dict(d: Digest, db: Session) -> dict:
-    papers = []
-    if d.paper_ids:
-        for pid in d.paper_ids:
-            p = db.get(Paper, pid) if isinstance(pid, int) else None
-            if p is not None:
-                papers.append(paper_to_dict(p))
-    deep_dive = [public_id(p) for p in
-                 [db.get(Paper, pid) for pid in (d.paper_ids or [])[: d.top_n]]
-                 if p is not None]
+    # One query for every paper in the digest, reused for the papers
+    # list and the deep-dive ids — never one db.get per id.
+    ids = [pid for pid in (d.paper_ids or []) if isinstance(pid, int)]
+    by_id = {p.id: p for p in
+             db.query(Paper).filter(Paper.id.in_(ids)).all()} if ids else {}
+    papers = [paper_to_dict(by_id[pid]) for pid in ids if pid in by_id]
+    deep_dive = [public_id(by_id[pid]) for pid in ids[: d.top_n]
+                 if pid in by_id]
     return {"id": d.id, "date": _date_str(d), "title": d.title,
             "body_markdown": d.body_markdown,
             "papers": papers, "deep_dive_paper_ids": deep_dive,
@@ -49,7 +49,8 @@ def digest_to_dict(d: Digest, db: Session) -> dict:
 
 
 @router.get("/")
-def list_digests(user_id: int = 1, limit: int = 7, db: Session = Depends(get_db)):
+def list_digests(user_id: int = 1, limit: int = Query(7, ge=1, le=100),
+                 db: Session = Depends(get_db)):
     rows = (db.query(Digest).filter(Digest.user_id == user_id)
             .order_by(Digest.date.desc()).limit(limit).all())
     return [{"id": d.id, "date": _date_str(d), "title": d.title, "top_n": d.top_n} for d in rows]
@@ -60,7 +61,7 @@ def get_today_digest(user_id: int = 1, db: Session = Depends(get_db)):
     d = (db.query(Digest).filter(Digest.user_id == user_id)
          .order_by(Digest.date.desc()).first())
     if not d:
-        raise HTTPException(status_code=404, detail="no digest generated yet")
+        raise HTTPException(status_code=404, detail=DIGEST_NOT_FOUND)
     return digest_to_dict(d, db)
 
 
@@ -68,5 +69,5 @@ def get_today_digest(user_id: int = 1, db: Session = Depends(get_db)):
 def get_digest(digest_id: int, db: Session = Depends(get_db)):
     d = db.get(Digest, digest_id)
     if not d:
-        return {"error": "not found"}
+        raise HTTPException(status_code=404, detail=DIGEST_NOT_FOUND)
     return digest_to_dict(d, db)

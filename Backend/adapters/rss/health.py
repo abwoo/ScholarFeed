@@ -11,12 +11,15 @@ Two kinds of sources, two checkers — do not mix them:
 """
 from __future__ import annotations
 
+import logging
 import time
 import urllib.error
 import urllib.request
 
 from adapters.base import HealthResult
 from adapters.rss.parser import feed_status, parse_feed_bytes
+
+logger = logging.getLogger(__name__)
 
 HEADERS = {"User-Agent": "ScholarFeed/0.1 (feed health check)",
            "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*;q=0.1"}
@@ -47,27 +50,37 @@ def check_feed(url: str, timeout: int = 20, retries: int = MAX_RETRIES) -> Healt
                 content_type = res.headers.get("Content-Type", "")
             break
         except urllib.error.HTTPError as e:
+            # Fixed Chinese detail; the raw exception (which can echo
+            # the URL) goes to the server log only.
+            logger.warning("订阅源健康检查失败：HTTP %s", e.code)
+            if e.code == 404:
+                detail = "上游返回 404，未找到该订阅源"
+            elif e.code in (401, 403, 429):
+                detail = "上游限流或拒绝访问，请稍后重试"
+            else:
+                detail = f"上游返回错误（HTTP {e.code}）"
             status = ("rate_limited" if e.code in (401, 403, 429)
                       else "error")
-            return HealthResult(source_id=url, ok=False, http_status=e.code, status=status, detail=str(e))
+            return HealthResult(source_id=url, ok=False, http_status=e.code, status=status, detail=detail)
         except (OSError, ValueError) as e:
             last_exc = e
             if attempt < retries:
                 time.sleep(1.0 * (2 ** attempt))
                 continue
-            return HealthResult(source_id=url, ok=False, status="error", detail=str(e))
+            logger.warning("订阅源健康检查网络失败：%s", type(e).__name__)
+            return HealthResult(source_id=url, ok=False, status="error",
+                                detail="网络错误：无法连接上游，请稍后重试")
     else:  # pragma: no cover - loop only exits via break/return
         return HealthResult(source_id=url, ok=False, status="error",
                             detail=str(last_exc) if last_exc else "unknown error")
     if len(data) > 12 * 1024 * 1024:
         return HealthResult(source_id=url, ok=False, http_status=http_status,
-                            status="error", detail="response exceeds 12 MiB")
+                            status="error", detail="订阅源响应超过 12MB，已跳过")
     if _is_json_response(data, content_type):
         return HealthResult(source_id=url, ok=False, http_status=http_status,
                             status="not_applicable",
-                            detail="Response is JSON, not an RSS/Atom feed — this is an API "
-                                   "endpoint; check it with the source adapter's health_check, "
-                                   "not with check_feed.")
+                            detail="该地址返回 JSON，不是 RSS/Atom 订阅源，"
+                                   "请用来源适配器的健康检查，不要用 check_feed。")
     kind, items = parse_feed_bytes(data)
     if kind == "not_feed":
         return HealthResult(source_id=url, ok=False, http_status=http_status,

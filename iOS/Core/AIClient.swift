@@ -18,7 +18,7 @@ import FoundationModels
 /// 重复点开不重复调用、不重复花钱。
 ///
 /// 诚实规则与后端一致（见 `Backend/intelligence/ai_client.py`）：
-/// 每条带原文依据 quote（逐字出现才保留），没拿到全文时方法深讲与
+/// 每条带原文依据 quote（逐字出现才保留），没拿到全文时方法解读与
 /// 验证方法写“未核实”，不编内容；失败一律给中文原因。
 struct AIInterpretationField: Codable, Hashable, Sendable {
     var text: String
@@ -106,10 +106,16 @@ enum AIClientError: Error, LocalizedError {
     case onDeviceUnavailable(String)
     case invalidResponse
 
+    /// 句末补“。”：detail 自身可能已带句号（如“…模型。”），直接拼接会出“。。”，
+    /// 已带“。”/“！”/“？”时不再补。
+    private static func endingWithPeriod(_ detail: String) -> String {
+        detail.hasSuffix("。") || detail.hasSuffix("！") || detail.hasSuffix("？") ? detail : detail + "。"
+    }
+
     var errorDescription: String? {
         switch self {
         case .notConfigured(let detail):
-            return "AI 未配置：\(detail)"
+            return "AI 未配置：\(Self.endingWithPeriod(detail))"
         case .unauthorized:
             return "AI Key 无效或已过期（401）。请在设置 → AI 解读里检查 Key 是否正确、是否已过期。"
         case .rateLimited:
@@ -117,9 +123,9 @@ enum AIClientError: Error, LocalizedError {
         case .timeout:
             return "AI 请求超时，请检查网络后重试。"
         case .backendUnavailable(let detail):
-            return "后端 AI 接口不可用：\(detail)"
+            return "后端 AI 接口不可用：\(Self.endingWithPeriod(detail))"
         case .onDeviceUnavailable(let detail):
-            return "设备端模型不可用：\(detail)"
+            return "设备端模型不可用：\(Self.endingWithPeriod(detail))"
         case .invalidResponse:
             return "AI 服务返回了无法解析的内容，已丢弃，未编造解读。"
         }
@@ -163,8 +169,8 @@ struct AIClient: Sendable {
     func interpretOnDevice(paper: Paper) async throws -> AIInterpretation {
 #if canImport(FoundationModels)
         let prompt = """
-        只根据下面这篇论文的标题与摘要，用中文写一段 2-3 句的短摘要，\
-        再列出最多 3 个关键点。不要展开方法深讲，不要编造摘要里没有的内容。\
+        只根据下面这篇论文的标题与摘要，用中文写一段 2–3 句的短摘要，\
+        再列出最多 3 个关键点。不要展开方法解读，不要编造摘要里没有的内容。\
         没有把握的部分写“未核实”。
         标题：\(paper.title)
         摘要：\(paper.abstract ?? "（无摘要）")
@@ -179,10 +185,8 @@ struct AIClient: Sendable {
             // it does not block the main thread — and the only capture
             // is the Sendable `prompt` String.
             let (summary, keyPoints) = try await MainActor.run {
-                guard SystemLanguageModel.default.isAvailable else {
-                    throw AIClientError.onDeviceUnavailable(
-                        "系统模型当前不可用（可能尚未下载或设备不支持）。"
-                        + "请在设置里改用通用 API 模型，或稍后再试。")
+                if let reason = OnDeviceAvailability.unavailableReason(from: SystemLanguageModel.default.availability) {
+                    throw AIClientError.onDeviceUnavailable(reason.message)
                 }
                 let session = LanguageModelSession()
                 let response = try await session.respond(to: prompt)
@@ -193,7 +197,7 @@ struct AIClient: Sendable {
         } catch let error as AIClientError {
             throw error
         } catch {
-            throw AIClientError.onDeviceUnavailable("设备端解读失败：\(error.localizedDescription)")
+            throw AIClientError.onDeviceUnavailable("设备端解读失败：\(error.userFacingMessage)")
         }
 #else
         throw AIClientError.onDeviceUnavailable("当前系统不支持 Apple Intelligence 设备端模型，请改用通用 API 模型。")
@@ -229,7 +233,7 @@ struct AIClient: Sendable {
         你是一名学术论文解读助手。只根据用户提供的论文内容作答，不编造未提供的事实。\
         输出必须是严格的 JSON 对象（不要用代码块包裹），包含以下 6 个字段，\
         每个字段都是 {"text": "...", "quotes": ["..."]}：research_question（研究问题）、\
-        logic_chain（逻辑链）、method_deep_dive（方法深讲）、\
+        logic_chain（逻辑链）、method_deep_dive（方法解读）、\
         validation_methods（验证方法）、limitations（局限）、\
         reusable_points（可借鉴点）。每个 quotes 里的引用必须是所给原文中逐字出现的句子，\
         不得改写、不得编造。没有全文时，method_deep_dive 与 validation_methods 的 text 写“未核实”，\
@@ -262,7 +266,7 @@ struct AIClient: Sendable {
         } catch let urlError as URLError where urlError.code == .timedOut {
             throw AIClientError.timeout
         } catch {
-            throw AIClientError.backendUnavailable("网络请求失败：\(error.localizedDescription)")
+            throw AIClientError.backendUnavailable("网络请求失败：\(error.userFacingMessage)")
         }
         guard let http = response as? HTTPURLResponse else { throw AIClientError.invalidResponse }
         switch http.statusCode {
@@ -349,7 +353,7 @@ struct AIClient: Sendable {
         } catch let urlError as URLError where urlError.code == .timedOut {
             throw AIClientError.timeout
         } catch {
-            throw AIClientError.backendUnavailable("网络请求失败：\(error.localizedDescription)")
+            throw AIClientError.backendUnavailable("网络请求失败：\(error.userFacingMessage)")
         }
         guard let http = response as? HTTPURLResponse else { throw AIClientError.invalidResponse }
         switch http.statusCode {

@@ -23,6 +23,8 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from api.deps import get_db
+from api.errors import (FREQUENCY_INVALID, NAME_EMPTY,
+                        SUBSCRIPTION_NOT_FOUND, sync_rejection)
 from models import Paper, ReadingState, Subscription, SubscriptionSource
 
 router = APIRouter()
@@ -77,14 +79,35 @@ def normalize_feed_url(url: str) -> str:
         host = f"[{host}]"
     netloc = ""
     if parts.username:
-        netloc += parts.username
-        if parts.password:
-            netloc += f":{parts.password}"
-        netloc += "@"
+        # The password is NEVER persisted or echoed: a feed URL with
+        # embedded credentials keeps only the username.
+        netloc += parts.username + "@"
     netloc += host
     if parts.port:
         netloc += f":{parts.port}"
     return urlunsplit((parts.scheme.lower(), netloc, parts.path, parts.query, parts.fragment))
+
+
+def sanitize_url(url: str | None) -> str | None:
+    """Strip any embedded password from a URL before it is stored or
+    returned (same rule as :func:`normalize_feed_url`)."""
+    if not url:
+        return url
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    if not parts.password:
+        return url
+    host = (parts.hostname or "").lower()
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = (parts.username + "@") if parts.username else ""
+    netloc += host
+    if parts.port:
+        netloc += f":{parts.port}"
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query,
+                       parts.fragment))
 
 
 def subscription_uuid_for_url(url: str) -> str:
@@ -189,21 +212,29 @@ def unread_counts_for_user(db: Session, user_id: int) -> dict[int, int]:
     Papers with no source_id belong to no subscription and appear only
     in the total, never in a per-subscription count.
     """
+    from sqlalchemy import func as _func
     read_ids = {r[0] for r in db.query(ReadingState.paper_id).filter(
         ReadingState.user_id == user_id, ReadingState.read == True).all()}  # noqa: E712
     subs = (db.query(Subscription)
             .filter(Subscription.user_id == user_id,
                     Subscription.deleted_at.is_(None)).all())
-    counts: dict[int, int] = {}
+    # One aggregate query for all subscriptions: unread papers grouped
+    # by source_id, instead of one COUNT per subscription.
+    wanted_all: set[str] = set()
     for s in subs:
-        wanted = set(subscription_source_ids(s))
-        if not wanted:
-            counts[s.id] = 0
-            continue
-        q = db.query(Paper.id).filter(Paper.source_id.in_(wanted))
+        wanted_all.update(subscription_source_ids(s))
+    per_source: dict[str, int] = {}
+    if wanted_all:
+        q = (db.query(Paper.source_id, _func.count(Paper.id))
+             .filter(Paper.source_id.in_(wanted_all)))
         if read_ids:
             q = q.filter(~Paper.id.in_(read_ids))
-        counts[s.id] = q.count()
+        per_source = {sid: n for sid, n in
+                      q.group_by(Paper.source_id).all() if sid is not None}
+    counts: dict[int, int] = {}
+    for s in subs:
+        counts[s.id] = sum(per_source.get(sid, 0)
+                           for sid in subscription_source_ids(s))
     return counts
 
 
@@ -253,7 +284,7 @@ def subscription_to_dict(s: Subscription, unread_count: int | None = None) -> di
             category = x.category
         if feed_url is None and x.source_type.value in ("rss", "atom", "json_feed"):
             if isinstance(x.source_id, str) and x.source_id.startswith(("http://", "https://")):
-                feed_url = x.source_id
+                feed_url = sanitize_url(x.source_id)
     return {
         # identity -- UUID string is the contract; db_id is the integer PK
         "id": subscription_uuid(s.id), "db_id": s.id,
@@ -277,7 +308,8 @@ def subscription_to_dict(s: Subscription, unread_count: int | None = None) -> di
         "lastCheckedAt": _iso(s.last_checked_at),
         "last_checked_at": _iso(s.last_checked_at),
         "unreadCount": unread_count, "unread_count": unread_count,
-        "sources": [{"type": x.source_type.value, "id": x.source_id} for x in s.sources],
+        "sources": [{"type": x.source_type.value, "id": sanitize_url(x.source_id)}
+                    for x in s.sources],
     }
 
 
@@ -328,8 +360,8 @@ def create_subscription(name: str, kind: str = "feed", user_id: int = 1,
     from models import SourceType
     try:
         frequency = normalize_frequency(updateFrequency) or "daily"
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    except ValueError:
+        raise HTTPException(status_code=400, detail=FREQUENCY_INVALID)
     s = Subscription(user_id=user_id, name=name, kind=kind,
                      website_url=(websiteURL or "").strip() or None,
                      update_frequency=frequency,
@@ -368,11 +400,11 @@ def patch_subscription(subscription_id: str, patch: SubscriptionPatch,
     to nobody or to another user; 400 on an unknown updateFrequency."""
     target = resolve_subscription(db, user_id, subscription_id)
     if target is None:
-        raise HTTPException(status_code=404, detail="subscription not found")
+        raise HTTPException(status_code=404, detail=SUBSCRIPTION_NOT_FOUND)
     if patch.name is not None or patch.title is not None:
         new_name = (patch.name if patch.name is not None else patch.title or "").strip()
         if not new_name:
-            raise HTTPException(status_code=400, detail="name must not be empty")
+            raise HTTPException(status_code=400, detail=NAME_EMPTY)
         target.name = new_name
     if patch.category is not None:
         category = patch.category.strip() or None
@@ -383,8 +415,8 @@ def patch_subscription(subscription_id: str, patch: SubscriptionPatch,
     if patch.updateFrequency is not None:
         try:
             target.update_frequency = normalize_frequency(patch.updateFrequency) or "daily"
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
+        except ValueError:
+            raise HTTPException(status_code=400, detail=FREQUENCY_INVALID)
     if patch.enabled is not None:
         target.enabled = patch.enabled
     db.commit()
@@ -410,7 +442,7 @@ def delete_subscription(subscription_id: str, user_id: int = 1, db: Session = De
     from fastapi import HTTPException
     target = resolve_subscription(db, user_id, subscription_id)
     if target is None:
-        raise HTTPException(status_code=404, detail="subscription not found")
+        raise HTTPException(status_code=404, detail=SUBSCRIPTION_NOT_FOUND)
     # Read the return values first: after commit the row is a tombstone
     # and its sources are gone.
     deleted_uuid = subscription_uuid(target.id)
@@ -540,12 +572,11 @@ def sync_subscriptions(payload: SyncRequest, user_id: int = 1,
     # later pull would skip the winner.
     rejected_targets: list[Subscription] = []
     id_map: dict[str, str] = {}
-    counts = unread_counts_for_user(db, user_id)
 
     for change in payload.changes:
         client_id = (change.id or "").strip()
         if not client_id:
-            rejected.append({"id": change.id, "reason": "missing id"})
+            rejected.append(sync_rejection(change.id, "missing_id"))
             continue
         local_ts = change.change_updated_at()
         target = resolve_subscription_any(db, user_id, client_id)
@@ -557,12 +588,12 @@ def sync_subscriptions(payload: SyncRequest, user_id: int = 1,
                 continue
             title = (change.title or "").strip()
             if not title:
-                rejected.append({"id": client_id, "reason": "name must not be empty"})
+                rejected.append(sync_rejection(client_id, "empty_name"))
                 continue
             try:
                 frequency = normalize_frequency(change.updateFrequency) or "daily"
-            except ValueError as e:
-                rejected.append({"id": client_id, "reason": str(e)})
+            except ValueError:
+                rejected.append(sync_rejection(client_id, "unknown_frequency"))
                 continue
             target = Subscription(user_id=user_id, name=title, kind="feed",
                                   website_url=(change.websiteURL or "").strip() or None,
@@ -581,7 +612,7 @@ def sync_subscriptions(payload: SyncRequest, user_id: int = 1,
             continue
         remote_ts = _row_updated_at(target)
         if local_ts < remote_ts:
-            rejected.append({"id": client_id, "reason": "remote_newer"})
+            rejected.append(sync_rejection(client_id, "remote_newer"))
             rejected_targets.append(target)
             continue
         if change.change_is_deleted():
@@ -596,7 +627,7 @@ def sync_subscriptions(payload: SyncRequest, user_id: int = 1,
         if change.title is not None:
             new_name = change.title.strip()
             if not new_name:
-                rejected.append({"id": client_id, "reason": "name must not be empty"})
+                rejected.append(sync_rejection(client_id, "empty_name"))
                 continue
             target.name = new_name
         if change.websiteURL is not None:
@@ -604,8 +635,8 @@ def sync_subscriptions(payload: SyncRequest, user_id: int = 1,
         if change.updateFrequency is not None:
             try:
                 target.update_frequency = normalize_frequency(change.updateFrequency) or "daily"
-            except ValueError as e:
-                rejected.append({"id": client_id, "reason": str(e)})
+            except ValueError:
+                rejected.append(sync_rejection(client_id, "unknown_frequency"))
                 continue
         if change.enabled is not None:
             target.enabled = change.enabled
@@ -616,6 +647,9 @@ def sync_subscriptions(payload: SyncRequest, user_id: int = 1,
         target.updated_at = local_ts
         applied.append(client_id)
     db.commit()
+    # Recompute after the commit: counts taken before the loop are a
+    # stale snapshot of the pre-sync library.
+    counts = unread_counts_for_user(db, user_id)
 
     since = _parse_iso(payload.since)
     rows = (db.query(Subscription)

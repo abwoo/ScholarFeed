@@ -33,7 +33,10 @@ struct ZoteroSyncView: View {
     @AppStorage("scholarfeed.backendBaseURL") private var backendBaseURL = ""
 
     @State private var status: ZoteroStatusResponse?
+    @State private var isCheckingStatus = false
+    @State private var statusError: String?
     @State private var pulledItems: [ZoteroSyncItem] = []
+    @State private var didPull = false
     @State private var conflicts: [ZoteroConflict] = []
     @State private var selectedPaperIDs: Set<String> = []
     @State private var isPulling = false
@@ -47,16 +50,43 @@ struct ZoteroSyncView: View {
         ZoteroSyncService(baseURLString: backendBaseURL)
     }
 
+    /// Pull/push need a configured backend AND a connected Zotero;
+    /// without either the buttons stay disabled and the reason is
+    /// written out below them (the settings link is reused from the
+    /// status section above).
+    private var isSyncUnavailable: Bool {
+        backendBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || status?.connected != true
+    }
+
+    private var syncUnavailableReason: String? {
+        if backendBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "未配置后端地址：请先在设置里填写后端地址。"
+        }
+        if status?.connected == false {
+            return "Zotero 未连接：请先去设置 → 插件 → Zotero 接 Key。"
+        }
+        return nil
+    }
+
     var body: some View {
         List {
             Section("连接状态") {
-                if let status {
+                if isCheckingStatus {
+                    ProgressView("正在检查连接状态…").font(.caption)
+                } else if let status {
                     Label(status.connected ? "已连接" : "未连接",
                           systemImage: status.connected ? "checkmark.circle.fill" : "exclamationmark.circle")
                         .foregroundStyle(status.connected ? .green : .orange)
                     Text(status.reason)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                } else if let statusError {
+                    Text(statusError)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("重试") { Task { await refreshStatus() } }
+                        .buttonStyle(.bordered)
                 } else {
                     Text("正在检查连接状态…").font(.caption).foregroundStyle(.secondary)
                 }
@@ -69,7 +99,7 @@ struct ZoteroSyncView: View {
 
             Section("同步") {
                 if let lastSync {
-                    Text("最近同步：\(lastSync.formatted(date: .abbreviated, time: .shortened))")
+                    Text("最近同步：\(SFDateFormatting.relativeTimestamp(lastSync))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
@@ -78,9 +108,14 @@ struct ZoteroSyncView: View {
                         .foregroundStyle(.secondary)
                 }
                 Button("从 Zotero 拉回") { Task { await pull() } }
-                    .disabled(isPulling || isPushing)
+                    .disabled(isPulling || isPushing || isSyncUnavailable)
                 Button("推送选中的论文到 Zotero") { Task { await push() } }
-                    .disabled(isPulling || isPushing || selectedPaperIDs.isEmpty)
+                    .disabled(isPulling || isPushing || selectedPaperIDs.isEmpty || isSyncUnavailable)
+                if let syncUnavailableReason {
+                    Text(syncUnavailableReason)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 if isPulling { ProgressView("正在拉回…").font(.caption) }
                 if isPushing { ProgressView("正在推送…").font(.caption) }
                 if let message {
@@ -93,9 +128,9 @@ struct ZoteroSyncView: View {
                     ForEach(conflicts) { conflict in
                         VStack(alignment: .leading, spacing: 4) {
                             Text(conflict.title).font(.subheadline.weight(.semibold))
-                            Text("本地：\(conflict.localUpdatedAt.isEmpty ? "未知时间" : conflict.localUpdatedAt)")
+                            Text("本地：\(conflict.localUpdatedAt.isEmpty ? "未知时间" : SFDateFormatting.displayString(for: conflict.localUpdatedAt))")
                                 .font(.caption).foregroundStyle(.secondary)
-                            Text("Zotero：\(conflict.remoteUpdatedAt.isEmpty ? "未知时间" : conflict.remoteUpdatedAt)")
+                            Text("Zotero：\(conflict.remoteUpdatedAt.isEmpty ? "未知时间" : SFDateFormatting.displayString(for: conflict.remoteUpdatedAt))")
                                 .font(.caption).foregroundStyle(.secondary)
                             Text("以\(conflict.newerSide)为准（更新）")
                                 .font(.caption).foregroundStyle(.orange)
@@ -104,13 +139,19 @@ struct ZoteroSyncView: View {
                 }
             }
 
-            if !pulledItems.isEmpty {
+            if didPull {
                 Section("从 Zotero 拉回的条目（已写入 Library，来源 Zotero）") {
-                    ForEach(pulledItems) { item in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.title).font(.subheadline)
-                            Text(([item.authorSummary, item.year.map(String.init)].compactMap { $0 }.joined(separator: " · ")))
-                                .font(.caption).foregroundStyle(.secondary)
+                    if pulledItems.isEmpty {
+                        Text("已拉回 0 篇，无新条目。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(pulledItems) { item in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title).font(.subheadline)
+                                Text(([item.authorSummary, item.year.map(String.init)].compactMap { $0 }.joined(separator: " · ")))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
@@ -154,10 +195,15 @@ struct ZoteroSyncView: View {
     // MARK: - Actions
 
     private func refreshStatus() async {
+        isCheckingStatus = true
+        statusError = nil
+        defer { isCheckingStatus = false }
         do {
             status = try await service.status()
         } catch {
-            message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            status = nil
+            statusError = (error as? LocalizedError)?.errorDescription ?? error.userFacingMessage
+            message = statusError
         }
     }
 
@@ -174,6 +220,7 @@ struct ZoteroSyncView: View {
             let response = try await service.pull(localItems: local)
             pulledItems = response.items
             conflicts = response.conflicts
+            didPull = true
             let papers = response.items.map { $0.toPaper() }
             // Refresh metadata for papers already in the store, then
             // save the genuinely new ones (toggleSaved keeps the
@@ -185,14 +232,16 @@ struct ZoteroSyncView: View {
             let now = Date()
             lastSync = now
             UserDefaults.standard.set(now, forKey: Self.lastSyncKey)
-            if conflicts.isEmpty {
+            if papers.isEmpty {
+                message = "已拉回 0 篇，无新条目。"
+            } else if conflicts.isEmpty {
                 message = "已拉回 \(papers.count) 篇，写入 Library（来源 Zotero），无冲突。"
             } else {
                 message = "已拉回 \(papers.count) 篇，写入 Library；有 \(conflicts.count) 个冲突，以更新的一方为准，见上方冲突列表。"
             }
             await refreshStatus()
         } catch {
-            message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            message = (error as? LocalizedError)?.errorDescription ?? error.userFacingMessage
         }
     }
 
@@ -213,7 +262,7 @@ struct ZoteroSyncView: View {
                 message = "已推送 \(result.pushed) 篇，\(result.failedKeys.count) 篇失败：\(result.failedKeys.joined(separator: "、"))。"
             }
         } catch {
-            message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            message = (error as? LocalizedError)?.errorDescription ?? error.userFacingMessage
         }
     }
 }
@@ -234,7 +283,10 @@ struct ZoteroSyncItem: Codable, Identifiable, Hashable {
     var updatedAt: String?
     var collection: String?
 
-    var id: String { doi?.isEmpty == false ? doi! : (key ?? title) }
+    var id: String {
+        if let doi, !doi.isEmpty { return doi }
+        return key ?? title
+    }
 
     var authorSummary: String {
         guard let first = authors.first else { return "" }
@@ -289,7 +341,13 @@ struct ZoteroSyncItem: Codable, Identifiable, Hashable {
     /// a year, not a full date), so `publishedAt` stays nil rather than
     /// inventing a 1 月 1 日. The source string marks the origin.
     func toPaper() -> Paper {
-        Paper(id: doi?.isEmpty == false ? doi! : "zotero-\(key ?? UUID().uuidString)",
+        let paperID: String
+        if let doi, !doi.isEmpty {
+            paperID = doi
+        } else {
+            paperID = "zotero-\(key ?? UUID().uuidString)"
+        }
+        return Paper(id: paperID,
               title: title,
               authors: authors.map { Author(givenName: nil, familyName: $0, affiliation: nil, orcid: nil) },
               doi: doi?.isEmpty == true ? nil : doi,

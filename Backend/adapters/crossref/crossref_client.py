@@ -14,23 +14,14 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from adapters.base import HealthResult, RawItem
+from adapters.base import MAX_RETRY_AFTER_S, HealthResult, RateLimitedError, RawItem
+from adapters.base import backoff_delay
 from adapters.registry import register
 
 BASE = "https://api.crossref.org/works"
 MAX_QUERIES_PER_RUN = 8
 MIN_INTERVAL_S = 2.5
 MAX_RETRIES_429 = 3
-
-
-def backoff_delay(attempt: int, retry_after: str | None = None) -> float:
-    """Exponential backoff: 2s, 4s, 8s; Retry-After header wins when present."""
-    if retry_after:
-        try:
-            return max(float(retry_after), 1.0)
-        except ValueError:
-            pass
-    return 2.0 * (2 ** attempt)
 
 
 class RateLimiter:
@@ -66,7 +57,15 @@ def _get_json(url: str, mailto: str = "") -> dict:
         except urllib.error.HTTPError as e:
             last_exc = e
             if e.code == 429 and attempt < MAX_RETRIES_429:
-                time.sleep(backoff_delay(attempt, e.headers.get("Retry-After")))
+                retry_after = e.headers.get("Retry-After")
+                try:
+                    reset_in = float(retry_after) if retry_after else None
+                except ValueError:
+                    reset_in = None
+                if reset_in is not None and reset_in > MAX_RETRY_AFTER_S:
+                    raise RateLimitedError("crossref", status=429,
+                                           retry_after=retry_after) from e
+                time.sleep(backoff_delay(attempt, retry_after))
                 continue
             raise
     raise last_exc  # type: ignore[misc]
@@ -151,7 +150,10 @@ class CrossrefAdapter:
             _get_json(f"{BASE}?rows=1", mailto=self.mailto)
             return HealthResult(source_id=self.source_id, ok=True, http_status=200, status="ok")
         except urllib.error.HTTPError as e:
+            detail = ("Crossref 限流，请稍后重试" if e.code == 429
+                      else f"Crossref 健康检查失败（HTTP {e.code}）")
             return HealthResult(source_id=self.source_id, ok=False, http_status=e.code,
-                                status="rate_limited" if e.code == 429 else "error", detail=str(e))
+                                status="rate_limited" if e.code == 429 else "error", detail=detail)
         except Exception as e:  # noqa: BLE001
-            return HealthResult(source_id=self.source_id, ok=False, status="error", detail=str(e))
+            return HealthResult(source_id=self.source_id, ok=False, status="error",
+                                detail="网络错误：无法连接 Crossref")

@@ -310,6 +310,8 @@ class Annotation(Base, TimestampMixin):
 
 class PDFAsset(Base, TimestampMixin):
     __tablename__ = "pdf_assets"
+    __table_args__ = (UniqueConstraint("paper_id", "storage_key",
+                                       name="uq_pdf_asset_paper_storage"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     paper_id: Mapped[int] = mapped_column(ForeignKey("papers.id"), nullable=False)
     storage_key: Mapped[str] = mapped_column(String(500), nullable=False)

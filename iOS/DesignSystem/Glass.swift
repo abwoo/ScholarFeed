@@ -38,7 +38,7 @@ struct DeepDiveBadge: View {
 struct AISummaryProvenanceLabel: View {
     var body: some View {
         Label(
-            "AI 摘要 · 基于摘要",
+            "要点摘要 · 基于摘要",
             systemImage: "doc.plaintext"
         )
         .font(.caption)

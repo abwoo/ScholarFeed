@@ -52,6 +52,7 @@ import datetime as dt
 import importlib.util
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from urllib.parse import urljoin
@@ -74,6 +75,11 @@ CACHE_TTL_ENV_VAR = "SCHOLARFEED_FULLTEXT_TTL_DAYS"
 # abstract-only page, empty Exa result) — treat as a miss, not a hit.
 _MIN_BODY_CHARS = 200
 _MIN_RSS_CHARS = 100
+
+# Cache write cap: text / html longer than this are truncated (text)
+# or dropped (html) before insert, so one huge paper cannot bloat
+# the full_text_cache table.
+_MAX_CACHE_CHARS = 2 * 1024 * 1024
 
 EXA_SETUP_HINT = ("请到 设置 → 插件 → Exa 接入你的 API Key"
                   "（在 dashboard.exa.ai/api-keys 创建，免费额度可用）。")
@@ -363,26 +369,52 @@ def get_cached_full_text(session: Session, paper_id: int,
                           figures=figures, fetched_at=fetched, from_cache=True)
 
 
+def prune_expired_full_text_cache(session: Session,
+                                  ttl_days: int | None = None) -> int:
+    """Delete cache rows older than the TTL. Returns how many rows were
+    removed. Called opportunistically on every cache write (see
+    :func:`save_full_text_cache`) and by the daily digest task, so
+    expired rows do not accumulate forever."""
+    ttl = ttl_days if ttl_days is not None else default_ttl_days()
+    cutoff = _now() - dt.timedelta(days=ttl)
+    deleted = (session.query(FullTextCache)
+               .filter(FullTextCache.fetched_at < cutoff)
+               .delete(synchronize_session=False))
+    session.commit()
+    return deleted
+
+
 def save_full_text_cache(session: Session, paper_id: int,
                          result: FullTextResult) -> FullTextCache:
     """Upsert one cache row from a successful fetch. Only callers with
-    ``status == "full_text"`` should call this."""
+    ``status == "full_text"`` should call this. Text is truncated to
+    2 MB and over-long HTML is dropped (not cached) before insert."""
+    text = result.text or ""
+    if len(text) > _MAX_CACHE_CHARS:
+        text = text[:_MAX_CACHE_CHARS]
+    html = result.html
+    if html is not None and len(html) > _MAX_CACHE_CHARS:
+        html = None
     row = session.query(FullTextCache).filter(
         FullTextCache.paper_id == paper_id).first()
     now = _now()
     if row is None:
         row = FullTextCache(paper_id=paper_id, source=result.source or "unknown",
-                            text=result.text or "", html=result.html,
+                            text=text, html=html,
                             figures=result.figures or [], fetched_at=now)
         session.add(row)
     else:
         row.source = result.source or row.source
-        row.text = result.text or ""
-        row.html = result.html
+        row.text = text
+        row.html = html
         row.figures = result.figures or []
         row.fetched_at = now
     session.commit()
     session.refresh(row)
+    try:
+        prune_expired_full_text_cache(session)
+    except Exception:
+        pass
     return row
 
 
@@ -398,7 +430,7 @@ def _fetch_arxiv_html(client: httpx.Client, arxiv_id: str) -> FullTextResult:
     try:
         resp = client.get(url, headers={"Accept": "text/html"})
     except httpx.HTTPError as e:
-        raise FullTextUnavailable(f"arXiv HTML 获取失败：网络错误（{e}）") from e
+        raise FullTextUnavailable("arXiv HTML 获取失败：网络错误，请稍后重试") from e
     if resp.status_code == 404:
         raise FullTextUnavailable("arXiv 未提供该论文的 HTML 全文（404）")
     if resp.status_code in (401, 403):
@@ -461,7 +493,7 @@ def _fetch_europe_pmc(client: httpx.Client, *, doi: str | None,
                               params={"query": query, "format": "json",
                                       "resultType": "core", "pageSize": 1})
         except httpx.HTTPError as e:
-            raise FullTextUnavailable(f"Europe PMC 检索失败：网络错误（{e}）") from e
+            raise FullTextUnavailable("Europe PMC 检索失败：网络错误，请稍后重试") from e
         if resp.status_code in (401, 403):
             raise FullTextUnavailable(f"Europe PMC 检索被拒绝（HTTP {resp.status_code}）")
         if resp.status_code >= 400:
@@ -482,7 +514,7 @@ def _fetch_europe_pmc(client: httpx.Client, *, doi: str | None,
     try:
         resp = client.get(url, headers={"Accept": "application/xml, text/xml"})
     except httpx.HTTPError as e:
-        raise FullTextUnavailable(f"Europe PMC 全文获取失败：网络错误（{e}）") from e
+        raise FullTextUnavailable("Europe PMC 全文获取失败：网络错误，请稍后重试") from e
     if resp.status_code == 404:
         raise FullTextUnavailable("Europe PMC 未提供该论文的全文 XML（404）")
     if resp.status_code in (401, 403):
@@ -619,19 +651,23 @@ def fetch_full_text(paper_like, *, rss_content: str | None = None,
                     fetched_at=_now())
                 return _finish(session, paper_id, result)
             reasons.append("RSS 自带全文过短，未能作为正文使用")
-        # (b) arXiv HTML.
+        # (b) arXiv HTML — one retry on a transient failure (network
+        # error / 5xx); a 404 or too-short body is final, not retried.
         if f["arxiv_id"]:
             try:
-                result = _fetch_arxiv_html(client, f["arxiv_id"])
+                result = _fetch_with_one_retry(
+                    lambda: _fetch_arxiv_html(client, f["arxiv_id"]))
                 result.paper_id = paper_id
                 return _finish(session, paper_id, result)
             except FullTextUnavailable as e:
                 reasons.append(str(e))
-        # (c) Europe PMC.
+        # (c) Europe PMC — same single retry.
         if f["doi"] or f["pmid"] or f["pmcid"]:
             try:
-                result = _fetch_europe_pmc(client, doi=f["doi"], pmid=f["pmid"],
-                                           pmcid=f["pmcid"])
+                result = _fetch_with_one_retry(
+                    lambda: _fetch_europe_pmc(client, doi=f["doi"],
+                                              pmid=f["pmid"],
+                                              pmcid=f["pmcid"]))
                 result.paper_id = paper_id
                 return _finish(session, paper_id, result)
             except FullTextUnavailable as e:
@@ -666,6 +702,27 @@ def fetch_full_text(paper_like, *, rss_content: str | None = None,
     return FullTextResult(paper_id=paper_id, status="abstract_only", source=None,
                           text=None, html=None, figures=[], reason=reason,
                           fetched_at=_now())
+
+
+def _is_transient_fulltext_failure(exc: FullTextUnavailable) -> bool:
+    """Retryable fetch failures: network errors and 5xx statuses.
+    404s, paywalls and too-short bodies are final."""
+    msg = str(exc)
+    if "网络错误" in msg:
+        return True
+    import re as _re
+    return bool(_re.search(r"HTTP 5\d\d", msg))
+
+
+def _fetch_with_one_retry(fetch) -> FullTextResult:
+    """Run one fetch step, retrying once on a transient failure."""
+    try:
+        return fetch()
+    except FullTextUnavailable as e:
+        if not _is_transient_fulltext_failure(e):
+            raise
+        time.sleep(1.0)
+        return fetch()
 
 
 def _finish(session: Session | None, paper_id: int | None,

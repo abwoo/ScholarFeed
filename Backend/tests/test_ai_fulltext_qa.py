@@ -37,6 +37,7 @@ from sqlalchemy.pool import StaticPool
 from api.config import AIConfig
 from api.deps import get_db
 from api.main import app
+from api.routers import ai as ai_router
 from api.routers.ai import get_ai_client
 from intelligence.ai_client import AIClient, AIError, NOT_MENTIONED, parse_qa_answer
 from models import Base, FullTextCache, Paper, User
@@ -132,6 +133,16 @@ class _StubClient:
 
     def ask_question(self, **kwargs):
         return self._ask
+
+
+@pytest.fixture(autouse=True)
+def _clear_ai_cache():
+    # The interpret/ask response cache is process-global: different
+    # tests reuse the same paper ids / inputs with different stub
+    # clients, so each test starts with an empty cache.
+    ai_router.clear_ai_cache()
+    yield
+    ai_router.clear_ai_cache()
 
 
 @pytest.fixture()

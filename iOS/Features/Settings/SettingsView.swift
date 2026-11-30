@@ -12,6 +12,7 @@ struct SettingsView: View {
     @AppStorage("scholarfeed.aiFilteringEnabled") private var storedAIFiltering = false
     @State private var backendToken = ""
     @State private var tokenMessage: String?
+    @FocusState private var isSettingsFieldFocused: Bool
     // Read-only count for the plugin row: the list itself owns its own
     // registry, this one only shows how many plugins are installed.
     @State private var pluginRegistry = PluginRegistry()
@@ -29,16 +30,20 @@ struct SettingsView: View {
                         HStack {
                             Text("插件")
                             Spacer()
-                            Text("\(pluginRegistry.plugins.count) 个插件")
-                                .foregroundStyle(.secondary)
+                            if pluginRegistry.plugins.count > 0 {
+                                Text("\(pluginRegistry.plugins.count) 个插件")
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
                 Section("后端") {
                     TextField("后端地址，如 https://scholarfeed.example.com", text: $storedBackendURL)
+                        .focused($isSettingsFieldFocused)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     SecureField("后端 Token（存入钥匙串）", text: $backendToken)
+                        .focused($isSettingsFieldFocused)
                     Button("保存 Token 到钥匙串") {
                         if backendToken.isEmpty {
                             tokenMessage = "Token 为空，未保存。"
@@ -73,7 +78,12 @@ struct SettingsView: View {
             }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
             .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") { isSettingsFieldFocused = false }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { dismiss() }
                 }

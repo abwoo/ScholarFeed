@@ -15,6 +15,8 @@ commits once at the end of :func:`ingest_items`.
 """
 from __future__ import annotations
 
+from sqlalchemy.orm import selectinload
+
 from adapters.base import RawItem
 from deduplication.dedup import dedup_scan_pool, is_duplicate, link_versions
 from enrichment.enrich import enrich_paper_dict
@@ -32,7 +34,14 @@ def _existing_as_dict(p: Paper) -> dict:
             "published_date": p.published_date}
 
 
-def _find_title_match(db, d: dict) -> tuple[Paper | None, str, bool]:
+def _load_title_pool(db) -> list[Paper]:
+    """The dedup scan pool, fetched once with authors eager-loaded
+    (one query), so a batch does not re-query the pool per paper."""
+    return (db.query(Paper).options(selectinload(Paper.authors))
+            .order_by(Paper.id.desc()).limit(dedup_scan_pool()).all())
+
+
+def _find_title_match(db, d: dict, pool: list[Paper] | None = None) -> tuple[Paper | None, str, bool]:
     """Title-similarity pass over recently stored papers.
 
     Returns (existing, reason, is_version_pair). ``is_version_pair`` is
@@ -52,7 +61,8 @@ def _find_title_match(db, d: dict) -> tuple[Paper | None, str, bool]:
     costs one wider indexed query per ingest; it does not make coverage
     total, so do not claim it does.
     """
-    pool = (db.query(Paper).order_by(Paper.id.desc()).limit(dedup_scan_pool()).all())
+    if pool is None:
+        pool = _load_title_pool(db)
     version_pair: Paper | None = None
     for existing in pool:
         dup, reason = is_duplicate(d, _existing_as_dict(existing))
@@ -87,7 +97,7 @@ def _link_versions(db, new_paper: Paper, existing: Paper) -> None:
     db.flush()
 
 
-def store_paper(db, d: dict) -> tuple[Paper | None, bool]:
+def store_paper(db, d: dict, pool: list[Paper] | None = None) -> tuple[Paper | None, bool]:
     """Insert one normalised paper dict. Returns (paper, is_new).
 
     DOI dedup: a row with the same DOI already stored is returned as-is
@@ -110,7 +120,7 @@ def store_paper(db, d: dict) -> tuple[Paper | None, bool]:
         existing = db.query(Paper).filter(Paper.doi == doi).first()
         if existing is not None:
             return existing, False
-    match, _reason, is_version_pair = _find_title_match(db, d)
+    match, _reason, is_version_pair = _find_title_match(db, d, pool=pool)
     if match is not None and not is_version_pair:
         return match, False
     try:
@@ -131,12 +141,18 @@ def store_paper(db, d: dict) -> tuple[Paper | None, bool]:
     db.flush()
     if match is not None and is_version_pair:
         _link_versions(db, paper, match)
+    if pool is not None:
+        # The batch pool is a snapshot: a paper stored earlier in this
+        # batch must be visible to the next item's title match, or
+        # within-batch duplicates slip through as second rows.
+        pool.append(paper)
     return paper, True
 
 
 def ingest_items(db, items: list[RawItem], enrich: bool = True,
                  mailto: str = "", max_enrich: int = 8,
-                 source_id: str | None = None) -> dict:
+                 source_id: str | None = None,
+                 limiter=None) -> dict:
     """Store a batch of RawItems; returns counts + whether the commit landed.
 
     Each item is normalised, enriched at most once (only when it has a DOI
@@ -151,6 +167,8 @@ def ingest_items(db, items: list[RawItem], enrich: bool = True,
     counts = {"stored": 0, "duplicates": 0, "skipped": 0, "enriched": 0,
               "persisted": False}
     enriched_used = 0
+    # One pool query for the whole batch, reused by every store_paper.
+    pool = _load_title_pool(db)
     for item in items or []:
         try:
             d = normalize(item)
@@ -162,11 +180,11 @@ def ingest_items(db, items: list[RawItem], enrich: bool = True,
         try:
             with db.begin_nested():  # savepoint: a bad row rolls back only itself
                 if enrich and _needs_enrichment(d) and enriched_used < max_enrich:
-                    enrich_paper_dict(d, mailto=mailto)
+                    enrich_paper_dict(d, mailto=mailto, limiter=limiter)
                     if d.get("enriched_from"):
                         enriched_used += 1
                         counts["enriched"] += 1
-                paper, is_new = store_paper(db, d)
+                paper, is_new = store_paper(db, d, pool=pool)
                 if paper is None:
                     counts["skipped"] += 1
                 elif is_new:

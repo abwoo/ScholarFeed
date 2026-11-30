@@ -26,9 +26,13 @@ except Exception as exc:
     # DATABASE_URL itself is malformed (bad scheme, unparseable host),
     # not that the database is down. Fail startup with a one-line
     # reason naming the variable instead of a bare SQLAlchemy traceback.
+    # Only the variable name + error type are reported: the exception
+    # text can echo DATABASE_URL itself (including its password).
+    logger.error("DATABASE_URL 无效，无法启动：错误类型 %s",
+                 type(exc).__name__)
     raise RuntimeError(
         "DATABASE_URL 无效，无法启动（请检查 DATABASE_URL 是否为合法的 "
-        f"postgresql+psycopg://user:password@host:port/db 形式）: {exc}"
+        "数据库连接串形式）"
     ) from exc
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 

@@ -51,13 +51,46 @@ actor APIClient {
         case notFound
         case badStatus(Int)
         case invalidResponse
+        case timeout
+        case offline
+        case unauthorized
+        case rateLimited
+        case serverError(Int)
 
         var errorDescription: String? {
             switch self {
-            case .notConfigured: return "Backend is not configured. Set the base URL in Settings, or use local RSS mode."
-            case .notFound: return "Backend returned 404: the requested paper does not exist."
-            case .badStatus(let code): return "Backend returned HTTP \(code)."
-            case .invalidResponse: return "Backend returned an unreadable response."
+            case .notConfigured: return "后端未配置：请在设置里填写后端地址；未配后端时可用本地 RSS 模式。"
+            case .notFound: return "后端返回 404：这篇论文在后端没有入库，请检查是否已入库。"
+            case .badStatus(let code): return Self.message(forStatus: code)
+            case .invalidResponse: return "后端返回了无法识别的内容，请稍后重试。"
+            case .timeout: return "请求超时，请检查网络后重试。"
+            case .offline: return "无网络连接，请检查网络后重试。"
+            case .unauthorized: return "后端返回 401：未授权，请检查后端配置，稍后重试。"
+            case .rateLimited: return "请求过于频繁（429，后端限流），请稍后再试。"
+            case .serverError(let code): return "后端返回 HTTP \(code)：服务器暂不可用，请稍后重试或检查网络。"
+            }
+        }
+
+        /// 按状态码给中文 + 下一步。401/429/5xx 走专属 case，
+        /// 其余非 2xx 仍走 `.badStatus` 共用这一句。
+        static func message(forStatus code: Int) -> String {
+            switch code {
+            case 400: return "后端返回 400：请求无效，请检查这篇论文是否已在后端入库。"
+            case 401: return "后端返回 401：未授权，请检查后端配置，稍后重试。"
+            case 404: return "后端返回 404：这篇论文在后端没有入库，请检查是否已入库。"
+            case 429: return "请求过于频繁（429，后端限流），请稍后再试。"
+            case 500, 502, 503, 504: return "后端返回 HTTP \(code)：服务器暂不可用，请稍后重试或检查网络。"
+            default: return "后端返回 HTTP \(code)，请稍后重试或检查网络。"
+            }
+        }
+
+        /// 状态码 → 专属 case（401/429/5xx），其余仍为 `.badStatus`。
+        static func fromStatus(_ code: Int) -> APIError {
+            switch code {
+            case 401: return .unauthorized
+            case 429: return .rateLimited
+            case 500, 502, 503, 504: return .serverError(code)
+            default: return .badStatus(code)
             }
         }
     }
@@ -315,11 +348,27 @@ actor APIClient {
         if let token = KeychainHelper.shared.read(service: "scholarfeed-backend-token") {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        let (data, response) = try await session.data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let urlError as URLError {
+            // 先分超时 / 断网 / 其他网络错误（与 AIClient 同款分流），
+            // 再按状态码分：调用方按 case 给中文 + 下一步，不用再猜。
+            switch urlError.code {
+            case .timedOut: throw APIError.timeout
+            case .notConnectedToInternet: throw APIError.offline
+            default: throw APIError.invalidResponse
+            }
+        }
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         if http.statusCode == 404 { throw APIError.notFound }
-        guard (200..<300).contains(http.statusCode) else { throw APIError.badStatus(http.statusCode) }
-        return try decoder.decode(T.self, from: data)
+        guard (200..<300).contains(http.statusCode) else { throw APIError.fromStatus(http.statusCode) }
+        do {
+            return try decoder.decode(T.self, from: data)
+        } catch {
+            throw APIError.invalidResponse
+        }
     }
 
     /// POST with a JSON body (sync only, for now). Same auth, status and
@@ -342,11 +391,25 @@ actor APIClient {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         request.httpBody = try encoder.encode(body)
-        let (data, response) = try await session.data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let urlError as URLError {
+            switch urlError.code {
+            case .timedOut: throw APIError.timeout
+            case .notConnectedToInternet: throw APIError.offline
+            default: throw APIError.invalidResponse
+            }
+        }
         guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         if http.statusCode == 404 { throw APIError.notFound }
-        guard (200..<300).contains(http.statusCode) else { throw APIError.badStatus(http.statusCode) }
-        return try decoder.decode(T.self, from: data)
+        guard (200..<300).contains(http.statusCode) else { throw APIError.fromStatus(http.statusCode) }
+        do {
+            return try decoder.decode(T.self, from: data)
+        } catch {
+            throw APIError.invalidResponse
+        }
     }
 }
 
@@ -388,18 +451,21 @@ struct BackendSubscription: Decodable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
-        title = try container.decodeIfPresent(String.self, forKey: .title)
+        let rawTitle = try container.decodeIfPresent(String.self, forKey: .title)
             ?? container.decodeIfPresent(String.self, forKey: .name)
             ?? ""
         let feedURLString = try container.decodeIfPresent(String.self, forKey: .feedURL)
             ?? container.decodeIfPresent(String.self, forKey: .feedUrl)
-        feedURL = feedURLString.flatMap(URL.init(string:))
+        feedURL = feedURLString.flatMap(SafeURL.url(from:))
+        // 空标题不留白行：先用订阅地址的 host，仍没有才写“未命名订阅”。
+        title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (feedURL?.host ?? "未命名订阅") : rawTitle
         let rawType = try container.decodeIfPresent(String.self, forKey: .sourceType) ?? "rss"
         sourceType = Self.sourceType(fromBackend: rawType)
         category = try container.decodeIfPresent(String.self, forKey: .category)
         let websiteURLString = try container.decodeIfPresent(String.self, forKey: .websiteURL)
             ?? container.decodeIfPresent(String.self, forKey: .websiteUrl)
-        websiteURL = websiteURLString.flatMap(URL.init(string:))
+        websiteURL = websiteURLString.flatMap(SafeURL.url(from:))
         updateFrequency = UpdateFrequency.fromBackend(
             try container.decodeIfPresent(String.self, forKey: .updateFrequency))
         // Backend `enabled` false means paused on iOS; absent means active.
@@ -514,7 +580,7 @@ struct FullTextResponse: Decodable {
     var sourceLabel: String? {
         guard let source, !source.isEmpty else { return nil }
         switch source {
-        case "rss_content": return "RSS 正文"
+        case "rss_content": return "RSS 全文"
         case "arxiv_html": return "arXiv HTML"
         case "europe_pmc": return "Europe PMC"
         case "pdf": return "PDF"
@@ -569,7 +635,7 @@ struct PaperFigure: Decodable, Identifiable, Hashable {
 
     var imageURL: URL? {
         guard let url, !url.isEmpty else { return nil }
-        return URL(string: url)
+        return SafeURL.url(from: url)
     }
 }
 
@@ -640,7 +706,7 @@ struct ExaSearchResult: Decodable, Identifiable, Hashable {
 
     var id: String { url }
 
-    var linkURL: URL? { URL(string: url) }
+    var linkURL: URL? { SafeURL.url(from: url) }
 
     enum CodingKeys: String, CodingKey {
         case title, url, text

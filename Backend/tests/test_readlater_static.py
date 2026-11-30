@@ -10,7 +10,7 @@
    左滑删除、移到已读、Today 入口行）+ Reader 工具栏按钮；
    与收藏互不干扰：进队列不自动收藏，收藏不自动进队列。
 2. 阅读进度与预计时间：ReadingProgress.swift（中文约 400 字/
-   分钟、英文约 200 词/分钟，UI 标注“约 X 分钟（估算）”；
+   分钟、英文约 200 词/分钟，UI 标注“约 X 分钟”；
    进度 UserDefaults 按 paperID 存 0–1 + 最后阅读时间；
    ScrollViewReader + 锚点恢复；进度 ≥ 0.95 标已读）。
    进度只存本地，不上传、不进后端、不做多设备同步。
@@ -154,15 +154,21 @@ def test_read_later_today_entry_row():
 
 
 def test_reading_time_estimate_rates_and_label():
-    """第 2 项：预计时间口径中文 400 字/分钟、英文 200 词/分钟，UI 带“（估算）”。"""
+    """第 2 项：预计时间口径中文 400 字/分钟、英文 200 词/分钟，UI 带“约 X 分钟”。
+
+    （2026-11-30 细节轮：文案从“约 X 分钟（估算）”改为“约 X 分钟”，
+    “约”字本身就是估算的意思，不再另加“（估算）”；无正文文案从
+    “暂无正文，无法估算阅读时间。”改为“暂无全文，无法估算阅读时间。”。
+    口径 400/200 与空文本不编数字的规则未变，不断言旧文案。）
+    """
     src = read(READING_PROGRESS)
     assert "chineseCharactersPerMinute = 400" in src
     assert "englishWordsPerMinute = 200" in src
     assert "estimatedMinutes(for text:" in src
-    assert "约 \\(minutes) 分钟（估算）" in src
+    assert "约 \\(minutes) 分钟" in src
     # 空文本不编数字。
     assert "return nil" in src
-    assert "暂无正文，无法估算阅读时间。" in src
+    assert "暂无全文，无法估算阅读时间。" in src
 
 
 def test_reading_progress_local_only():

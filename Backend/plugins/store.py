@@ -334,6 +334,24 @@ def add_custom(*, plugin_id: str, name: str, plugin_type: str,
     return dict(_INSTALLED[slug])
 
 
+def _clear_mirrored_key(plugin_id: str, env_var: str | None) -> None:
+    """Force the mirrored key out of os.environ on disconnect / delete.
+
+    The recorded pre-mirror value is restored when one was recorded
+    (:func:`_unmirror_env`); when the mirror record itself is missing
+    (e.g. the store was reloaded from the DB after the paste), a key
+    still sitting in the env var under the pasted value is removed
+    outright — a pasted key must never survive a disconnect as a
+    leftover env var."""
+    key = _KEY_STORE.pop(plugin_id, None)
+    if not env_var:
+        return
+    if env_var in _MIRRORED_ENV:
+        _unmirror_env(env_var)
+    elif key is not None and os.environ.get(env_var) == key:
+        os.environ.pop(env_var, None)
+
+
 def remove_plugin(plugin_id: str) -> bool:
     """Delete an installed plugin (builtin or custom) and forget any
     key/config stored for it. Returns False when it was not installed."""
@@ -344,9 +362,7 @@ def remove_plugin(plugin_id: str) -> bool:
     env_var = rec.get("key_env_var")
     del _INSTALLED[plugin_id]
     _delete_row(plugin_id)
-    _KEY_STORE.pop(plugin_id, None)
-    if env_var:
-        _unmirror_env(env_var)
+    _clear_mirrored_key(plugin_id, env_var)
     return True
 
 
@@ -394,10 +410,8 @@ def clear_key(plugin_id: str) -> bool:
     _ensure_loaded()
     if plugin_id not in _INSTALLED:
         return False
-    _KEY_STORE.pop(plugin_id, None)
     env_var = _INSTALLED[plugin_id].get("key_env_var")
-    if env_var:
-        _unmirror_env(env_var)
+    _clear_mirrored_key(plugin_id, env_var)
     return True
 
 

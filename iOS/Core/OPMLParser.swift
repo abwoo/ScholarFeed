@@ -14,8 +14,8 @@ enum OPMLParser {
 
         var errorDescription: String? {
             switch self {
-            case .invalidXML(let detail): return "Invalid OPML: \(detail)"
-            case .noFeedsFound: return "No feeds found in this OPML file."
+            case .invalidXML(let detail): return "OPML 文件无效：\(detail)"
+            case .noFeedsFound: return "这个 OPML 文件里没有找到任何订阅。"
             }
         }
     }
@@ -221,7 +221,7 @@ private final class OPMLXMLParser: NSObject, XMLParserDelegate {
         let parser = XMLParser(data: data)
         parser.delegate = self
         guard parser.parse() else {
-            throw OPMLParser.OPMLError.invalidXML(parseError?.localizedDescription ?? parser.parserError?.localizedDescription ?? "unknown error")
+            throw OPMLParser.OPMLError.invalidXML(parseError?.userFacingMessage ?? parser.parserError?.userFacingMessage ?? "文件损坏或不是有效的 OPML")
         }
         if let error = parseError { throw error }
         return (feeds, categories)
@@ -229,9 +229,9 @@ private final class OPMLXMLParser: NSObject, XMLParserDelegate {
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
         guard elementName == "outline" else { return }
-        if let xmlUrl = attributeDict["xmlUrl"], let url = URL(string: xmlUrl) {
+        if let xmlUrl = attributeDict["xmlUrl"], let url = SafeURL.url(from: xmlUrl) {
             let title = attributeDict["text"] ?? attributeDict["title"] ?? url.host ?? "Untitled feed"
-            let websiteURL = attributeDict["htmlUrl"].flatMap(URL.init(string:))
+            let websiteURL = attributeDict["htmlUrl"].flatMap(SafeURL.url(from:))
             feeds.append(OPMLParser.ImportedFeed(
                 title: title,
                 feedURL: url,

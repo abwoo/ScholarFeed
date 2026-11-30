@@ -63,8 +63,21 @@ struct Plugin: Identifiable, Codable, Hashable, Sendable {
     var authLabel: String {
         switch auth {
         case "api_key": return "API Key"
-        case "url_scheme": return "URL Scheme"
+        case "url_scheme": return "免 Key"
         default: return "无需凭证"
+        }
+    }
+
+    /// 类型中文名：卡片与自定义类型 Picker 都显示这个，不直接显示
+    /// "search" / "notes" / "reference" / "other" 英文原值。
+    var pluginTypeLabel: String { Self.pluginTypeLabel(for: pluginType) }
+
+    static func pluginTypeLabel(for type: String) -> String {
+        switch type {
+        case "search": return "搜索"
+        case "notes": return "笔记"
+        case "reference": return "文献"
+        default: return "其他"
         }
     }
 }
@@ -118,8 +131,8 @@ final class PluginRegistry {
     static func fallbackCatalogue() -> [Plugin] {
         [
             Plugin(id: "exa", name: "Exa",
-                   description: "学术搜索与正文抓取：用自然语言搜论文与网页，并抓取正文供 AI 解读使用。",
-                   pluginType: "search", capabilities: ["学术搜索", "抓取全文正文"],
+                   description: "学术搜索与全文抓取：用自然语言搜论文与网页，并抓取全文供 AI 解读使用。",
+                   pluginType: "search", capabilities: ["学术搜索", "抓取全文"],
                    auth: "api_key", entryURL: "https://api.exa.ai",
                    requiresKey: true, keyEnvVar: "EXA_API_KEY", configKeys: []),
             Plugin(id: "obsidian", name: "Obsidian",
@@ -397,10 +410,16 @@ final class PluginRegistry {
     @MainActor
     func refreshFromBackend(baseURL: String) async {
         let base = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !base.isEmpty, let root = URL(string: base) else { return }
+        guard !base.isEmpty, let root = URL(string: base) else {
+            // 空地址也不是静默 return：写 lastError，让插件页说清原因。
+            lastError = "后端地址无效，请在设置里检查。"
+            return
+        }
         let url = root.appendingPathComponent("/api/v1/plugins/")
         do {
-            let (data, response) = try await URLSession.shared.data(from: url)
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 30
+            let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                 lastError = "后端插件列表拉取失败：HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)。"
                 return
@@ -409,7 +428,7 @@ final class PluginRegistry {
             let decoded = try JSONDecoder().decode(ListResponse.self, from: data)
             mergeBackendPlugins(decoded.plugins)
         } catch {
-            lastError = "后端插件列表拉取失败：\(error.localizedDescription)。"
+            lastError = "后端插件列表拉取失败：\(error.userFacingMessage)。"
         }
     }
 
@@ -421,9 +440,13 @@ final class PluginRegistry {
     @MainActor
     func pushToBackend(baseURL: String, path: String, method: String, body: Data? = nil) async {
         let base = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !base.isEmpty, let root = URL(string: base) else { return }
+        guard !base.isEmpty, let root = URL(string: base) else {
+            lastError = "后端地址无效，请在设置里检查。"
+            return
+        }
         var request = URLRequest(url: root.appendingPathComponent(path))
         request.httpMethod = method
+        request.timeoutInterval = 30
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
         do {
@@ -434,7 +457,7 @@ final class PluginRegistry {
             }
             lastError = nil
         } catch {
-            lastError = "后端同步失败：\(error.localizedDescription)。"
+            lastError = "后端同步失败：\(error.userFacingMessage)。"
         }
     }
 }

@@ -23,32 +23,54 @@ struct PluginListView: View {
 
     @State private var isShowingAdd = false
     @State private var pluginToDelete: Plugin?
+    @State private var isSyncing = false
 
     var body: some View {
-        List {
-            // Catalogue load failure is shown, not swallowed: the list
-            // still shows the 3 fallback plugins, and this line says why.
-            if let catalogueError = registry.catalogueError {
-                Section { Text(catalogueError).font(.caption).foregroundStyle(.secondary) }
-            }
-            if let lastError = registry.lastError {
-                Section { Text(lastError).font(.caption).foregroundStyle(.secondary) }
-            }
-            Section("已安装") {
-                if registry.plugins.isEmpty {
+        Group {
+            if registry.plugins.isEmpty {
+                // Empty state replaces the whole List: a
+                // ContentUnavailableView nested inside a List Section
+                // rendered as a cramped row, not an empty state.
+                VStack(spacing: 12) {
                     ContentUnavailableView("暂无插件",
                                            systemImage: "puzzlepiece",
                                            description: Text("点右上角添加，从插件清单选一个，或自定义加一个。"))
+                    if let catalogueError = registry.catalogueError {
+                        Text(catalogueError).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let lastError = registry.lastError {
+                        Text(lastError).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Button("添加插件") { isShowingAdd = true }
+                        .buttonStyle(.borderedProminent)
                 }
-                ForEach(registry.plugins) { plugin in
-                    PluginCardView(plugin: plugin, registry: registry,
-                                   backendBaseURL: backendBaseURL,
-                                   openURL: openURL,
-                                   onDelete: { pluginToDelete = plugin })
+                .padding()
+            } else {
+                List {
+                    if isSyncing {
+                        Section { ProgressView("正在同步插件…") }
+                    }
+                    // Catalogue load failure is shown, not swallowed: the list
+                    // still shows the 3 fallback plugins, and this line says why.
+                    if let catalogueError = registry.catalogueError {
+                        Section { Text(catalogueError).font(.caption).foregroundStyle(.secondary) }
+                    }
+                    if let lastError = registry.lastError {
+                        Section { Text(lastError).font(.caption).foregroundStyle(.secondary) }
+                    }
+                    Section("已安装") {
+                        ForEach(registry.plugins) { plugin in
+                            PluginCardView(plugin: plugin, registry: registry,
+                                           backendBaseURL: backendBaseURL,
+                                           openURL: openURL,
+                                           onDelete: { pluginToDelete = plugin })
+                        }
+                    }
+                    Section {
+                        Button("添加插件") { isShowingAdd = true }
+                    }
                 }
-            }
-            Section {
-                Button("添加插件") { isShowingAdd = true }
+                .scrollDismissesKeyboard(.interactively)
             }
         }
         .navigationTitle("插件")
@@ -84,7 +106,11 @@ struct PluginListView: View {
                     .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }
             if !backendBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Task { await registry.refreshFromBackend(baseURL: backendBaseURL) }
+                Task {
+                    isSyncing = true
+                    await registry.refreshFromBackend(baseURL: backendBaseURL)
+                    isSyncing = false
+                }
             }
         }
     }
@@ -112,15 +138,24 @@ private struct PluginCardView: View {
     @State private var keyText = ""
     @State private var keySavedMessage: String?
     @State private var vaultText = ""
+    @State private var vaultSavedMessage: String?
     @State private var userIDText = ""
+    @State private var userIDSavedMessage: String?
     @State private var obsidianOpenMessage: String?
+    /// Toggle sync debounce: rapid flips only push the last state.
+    @State private var toggleSyncTask: Task<Void, Never>?
+    @FocusState private var focusedField: CardField?
+
+    private enum CardField: Hashable {
+        case key, vault, userID
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(plugin.name).font(.headline)
-                    Text("\(plugin.pluginType) · \(plugin.authLabel)")
+                    Text("\(plugin.pluginTypeLabel) · \(plugin.authLabel)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -129,7 +164,11 @@ private struct PluginCardView: View {
                     get: { plugin.enabled },
                     set: { enabled in
                         registry.setEnabled(id: plugin.id, enabled: enabled)
-                        Task {
+                        // 500ms 防抖再同步：连拨多次只发最后一次状态。
+                        toggleSyncTask?.cancel()
+                        toggleSyncTask = Task {
+                            try? await Task.sleep(nanoseconds: 500_000_000)
+                            guard !Task.isCancelled else { return }
                             await registry.pushToBackend(
                                 baseURL: backendBaseURL,
                                 path: "/api/v1/plugins/\(plugin.id)/\(enabled ? "enable" : "disable")",
@@ -180,6 +219,12 @@ private struct PluginCardView: View {
             .font(.caption)
         }
         .padding(.vertical, 4)
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") { focusedField = nil }
+            }
+        }
         .onAppear {
             vaultText = plugin.config["vault"] ?? ""
             userIDText = plugin.config["user_id"] ?? ""
@@ -196,6 +241,7 @@ private struct PluginCardView: View {
                     .foregroundStyle(.secondary)
             }
             SecureField("粘贴 API Key", text: $keyText)
+                .focused($focusedField, equals: .key)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             HStack {
@@ -203,7 +249,10 @@ private struct PluginCardView: View {
                     // Trim: a whitespace-only paste is not a key and must
                     // not make the card claim 已连接.
                     let cleanKey = keyText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !cleanKey.isEmpty else { return }
+                    guard !cleanKey.isEmpty else {
+                        keySavedMessage = "Key 为空，未保存。"
+                        return
+                    }
                     KeychainHelper.shared.save(cleanKey, service: "scholarfeed-plugin-\(plugin.id)-api-key")
                     keyText = ""
                     keySavedMessage = "已保存到钥匙串。"
@@ -212,7 +261,10 @@ private struct PluginCardView: View {
                             .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     }
                 }
-                .disabled(keyText.isEmpty)
+                // Whitespace-only pastes used to pass the disabled check
+                // (keyText itself was non-empty) and then silently do
+                // nothing; the guard above now says so instead.
+                .disabled(keyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if let keySavedMessage {
                     Text(keySavedMessage).font(.caption).foregroundStyle(.secondary)
                 }
@@ -225,10 +277,23 @@ private struct PluginCardView: View {
     private var obsidianSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             TextField("Obsidian vault 名称", text: $vaultText)
+                .focused($focusedField, equals: .vault)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-            Button("保存 vault") {
-                registry.setConfig(id: plugin.id, key: "vault", value: vaultText)
+            HStack {
+                Button("保存 vault") {
+                    let clean = vaultText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !clean.isEmpty else {
+                        vaultSavedMessage = "vault 名称为空，未保存。"
+                        return
+                    }
+                    registry.setConfig(id: plugin.id, key: "vault", value: clean)
+                    vaultSavedMessage = "vault 已保存。"
+                }
+                .disabled(vaultText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if let vaultSavedMessage {
+                    Text(vaultSavedMessage).font(.caption).foregroundStyle(.secondary)
+                }
             }
             if plugin.connected {
                 Button("在 Obsidian 中新建测试笔记") {
@@ -259,13 +324,26 @@ private struct PluginCardView: View {
     private var zoteroSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             TextField("Zotero 用户 ID", text: $userIDText)
+                .focused($focusedField, equals: .userID)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             Text("用户 ID 在 zotero.org/settings/keys 页面可见。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Button("保存用户 ID") {
-                registry.setConfig(id: plugin.id, key: "user_id", value: userIDText)
+            HStack {
+                Button("保存用户 ID") {
+                    let clean = userIDText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !clean.isEmpty else {
+                        userIDSavedMessage = "用户 ID 为空，未保存。"
+                        return
+                    }
+                    registry.setConfig(id: plugin.id, key: "user_id", value: clean)
+                    userIDSavedMessage = "用户 ID 已保存。"
+                }
+                .disabled(userIDText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if let userIDSavedMessage {
+                    Text(userIDSavedMessage).font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -283,6 +361,7 @@ private struct AddPluginSheet: View {
     @State private var customEntryURL = ""
     @State private var customDescription = ""
     @State private var addError: String?
+    @FocusState private var isCustomFieldFocused: Bool
 
     private let customTypes = ["search", "notes", "reference", "other"]
 
@@ -316,13 +395,16 @@ private struct AddPluginSheet: View {
                 }
                 Section("自定义插件") {
                     TextField("名字", text: $customName)
+                        .focused($isCustomFieldFocused)
                     Picker("类型", selection: $customType) {
-                        ForEach(customTypes, id: \.self) { Text($0).tag($0) }
+                        ForEach(customTypes, id: \.self) { Text(Plugin.pluginTypeLabel(for: $0)).tag($0) }
                     }
                     TextField("入口地址，如 https://example.org/search", text: $customEntryURL)
+                        .focused($isCustomFieldFocused)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     TextField("描述（可选）", text: $customDescription)
+                        .focused($isCustomFieldFocused)
                     if let addError {
                         Text(addError).font(.caption).foregroundStyle(.red)
                     }
@@ -351,7 +433,12 @@ private struct AddPluginSheet: View {
             }
             .navigationTitle("添加插件")
             .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
             .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成") { isCustomFieldFocused = false }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("取消") { isPresented = false }
                 }

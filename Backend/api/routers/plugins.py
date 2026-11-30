@@ -29,9 +29,14 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+import logging
+
 from plugins import exa as exa_plugin
 from plugins import store
-from plugins.errors import PluginError, PluginNotConnectedError
+from plugins.errors import (PluginError, PluginNotConnectedError,
+                            plugin_error_detail, plugin_http_status)
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -94,10 +99,15 @@ def exa_search(body: ExaSearchBody):
     try:
         data = exa_plugin.search(query, num_results=body.num_results)
     except PluginNotConnectedError as e:
+        # Unconnected Exa stays 502 + the Chinese setup reason (agreed
+        # convention, unchanged).
         raise HTTPException(status_code=502,
                             detail=str(e) + " " + EXA_SETUP_HINT) from e
     except PluginError as e:
-        raise HTTPException(status_code=502, detail=str(e)) from e
+        logger.warning("Exa 搜索失败：%s", type(e).__name__)
+        raise HTTPException(
+            status_code=plugin_http_status(e),
+            detail=plugin_error_detail(e, key_hint=EXA_SETUP_HINT)) from e
     results = []
     for item in (data or {}).get("results") or []:
         results.append({
@@ -137,8 +147,9 @@ def create_plugin(body: PluginCreate):
         if body.api_key:
             try:
                 store.set_key(builtin_id, body.api_key)
-            except ValueError as e:
-                raise HTTPException(status_code=400, detail=str(e))
+            except ValueError:
+                raise HTTPException(status_code=400,
+                                    detail="API Key 不能为空")
         if body.config:
             store.set_config(builtin_id, body.config)
         return store.public_record(store.get_plugin(builtin_id))  # type: ignore[arg-type]
@@ -159,13 +170,13 @@ def create_plugin(body: PluginCreate):
                                auth=body.auth)
     except KeyError:
         raise HTTPException(status_code=409, detail="该插件已安装")
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="自定义插件参数无效")
     if body.api_key:
         try:
             store.set_key(rec["id"], body.api_key)
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="API Key 不能为空")
     if body.config:
         store.set_config(rec["id"], body.config)
     return store.public_record(store.get_plugin(rec["id"]))  # type: ignore[arg-type]

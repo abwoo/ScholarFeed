@@ -27,16 +27,17 @@ def feed_health(db: Session = Depends(get_db)):
     """Latest FeedHealth row per source, newest check first. Rows are written
     by the scheduler's check_feed_health / check_source_health tasks (see
     scheduler/tasks.py); empty only until the first check has run."""
+    from sqlalchemy import func as _func
+    # One aggregate query for the newest row id per source, then one
+    # fetch of exactly those rows — the full table is never pulled
+    # into Python for dedup.
+    latest_ids = [r[0] for r in (db.query(_func.max(FeedHealth.id))
+                                 .group_by(FeedHealth.source_id).all())]
     rows = (db.query(FeedHealth)
-            .order_by(FeedHealth.checked_at.desc(), FeedHealth.id.desc()).all())
-    seen: set[str] = set()
-    latest = []
-    for r in rows:
-        if r.source_id in seen:
-            continue
-        seen.add(r.source_id)
-        latest.append(feed_health_to_dict(r))
-    return {"feeds": latest}
+            .filter(FeedHealth.id.in_(latest_ids))
+            .order_by(FeedHealth.checked_at.desc(),
+                      FeedHealth.id.desc()).all()) if latest_ids else []
+    return {"feeds": [feed_health_to_dict(r) for r in rows]}
 
 
 @router.post("/health/feeds/check")

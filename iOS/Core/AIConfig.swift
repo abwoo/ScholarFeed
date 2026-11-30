@@ -23,11 +23,11 @@ enum AIEngine: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    /// 设备端能力有限：只做短摘要与关键点，不做深讲。
+    /// 设备端能力有限：只做短摘要与关键点，不做方法解读。
     var capabilityNote: String {
         switch self {
-        case .onDevice: return "仅做短摘要与关键点，不做方法深讲。"
-        case .api: return "结构化深讲：研究问题、逻辑链、方法、验证、局限、可借鉴点。"
+        case .onDevice: return "仅做短摘要与关键点，不做方法解读。"
+        case .api: return "结构化解读：研究问题、逻辑链、方法、验证、局限、可借鉴点。"
         }
     }
 }

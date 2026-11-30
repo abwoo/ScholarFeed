@@ -122,6 +122,35 @@ enum PaperComparisonStore {
 
 // MARK: - 对比表页
 
+/// 对比的网络错误：状态码保留在 case 里（与 ReaderQA 对齐），不吞成
+/// 通用的 `URLError(.badServerResponse)`（原先 429/404/504 都丢状态码，
+/// 调用方只能给一句通用失败）。
+enum CompareError: Error, LocalizedError {
+    case invalidBackendURL
+    case invalidRequest
+    case notFound
+    case rateLimited
+    case aiUnavailable
+    case timeout
+    case offline
+    case badStatus(Int)
+    case invalidResponse
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidBackendURL: return "后端地址无效，请在设置里检查。"
+        case .invalidRequest: return "对比需要 2–5 篇论文，请检查所选论文。"
+        case .notFound: return "对比失败：后端找不到其中一篇论文（404），请检查论文是否已在后端入库。"
+        case .rateLimited: return "对比失败：AI 请求过于频繁（429），请稍等片刻再试。"
+        case .aiUnavailable: return "对比不可用：后端未配置 AI Key，请在后端设置 AI Key，或在设置 → AI 解读里配自己的 Key。"
+        case .timeout: return "对比超时（504），请检查网络后重试。"
+        case .offline: return "无网络连接，请检查网络后重试。"
+        case .badStatus(let code): return "对比失败：后端返回 HTTP \(code)，请稍后重试。"
+        case .invalidResponse: return "对比失败：服务器返回了无法识别的内容，请稍后重试。"
+        }
+    }
+}
+
 struct CompareTableView: View {
     var papers: [Paper]
     var backendBaseURL: String
@@ -210,42 +239,50 @@ struct CompareTableView: View {
         }
     }
 
-    /// 横向滚动的对比表：第一列是行头（五列名），其后每篇一列，
-    /// 列宽固定 220，窄屏不挤压；“未提及”的格子灰色显示。
+    /// 横向滚动的对比表：第一列是行头（五列名），其后每篇一列；
+    /// 列宽按屏幕比例取（不超 220），窄屏不挤压；“未提及”的格子灰色显示。
     @ViewBuilder
     private func comparisonTable(_ comparison: PaperComparison) -> some View {
-        ScrollView(.horizontal, showsIndicators: true) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .top, spacing: 0) {
-                    Text("").frame(width: 88, alignment: .leading)
-                    ForEach(papers) { paper in
-                        Text(paper.title)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(3)
-                            .frame(width: 220, alignment: .leading)
-                            .padding(8)
-                    }
-                }
-                .background(Color.secondary.opacity(0.08))
-                Divider()
-                ForEach(comparison.orderedColumns, id: \.self) { column in
+        GeometryReader { geometry in
+            // min(220, 屏幕宽*0.6)：390pt 窄屏上每列约 220（仍可横滑），
+            // 更窄的屏按比例收窄，不把标题挤成一字一列。
+            let columnWidth = min(220, geometry.size.width * 0.6)
+            ScrollView(.horizontal, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .top, spacing: 0) {
-                        Text(comparison.label(for: column))
-                            .font(.subheadline.weight(.semibold))
-                            .frame(width: 88, alignment: .leading)
-                            .padding(8)
+                        Text("").frame(width: 72, alignment: .leading)
                         ForEach(papers) { paper in
-                            let cell = comparison.papers[paper.id]?[column]
-                            cellView(cell, paperTitle: paper.title,
-                                     columnLabel: comparison.label(for: column))
-                                .frame(width: 220, alignment: .topLeading)
+                            Text(paper.title)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(3)
+                                .frame(width: columnWidth, alignment: .leading)
                                 .padding(8)
                         }
                     }
+                    .background(Color.secondary.opacity(0.08))
                     Divider()
+                    ForEach(comparison.orderedColumns, id: \.self) { column in
+                        HStack(alignment: .top, spacing: 0) {
+                            Text(comparison.label(for: column))
+                                .font(.subheadline.weight(.semibold))
+                                .frame(width: 72, alignment: .leading)
+                                .padding(8)
+                            ForEach(papers) { paper in
+                                let cell = comparison.papers[paper.id]?[column]
+                                cellView(cell, paperTitle: paper.title,
+                                         columnLabel: comparison.label(for: column))
+                                    .frame(width: columnWidth, alignment: .topLeading)
+                                    .padding(8)
+                            }
+                        }
+                        Divider()
+                    }
                 }
             }
         }
+        // GeometryReader 不自带高度：表身按 5 行估高，超出时外层
+        // ScrollView 纵向滚动。
+        .frame(minHeight: 320)
     }
 
     @ViewBuilder
@@ -260,8 +297,6 @@ struct CompareTableView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(cell.text).font(.body).multilineTextAlignment(.leading)
-                        Text("点一下看出处（\(cell.quotes.count) 条）")
-                            .font(.caption2).foregroundStyle(.secondary)
                     }
                 }
                 .buttonStyle(.plain)
@@ -294,7 +329,7 @@ struct CompareTableView: View {
             PaperComparisonStore.save(comparison, paperIDs: paperIDs)
             state = .loaded(comparison)
         } catch {
-            state = .failed("对比失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)")
+            state = .failed("对比失败：\(error.userFacingMessage)")
         }
     }
 
@@ -302,7 +337,7 @@ struct CompareTableView: View {
 
     private func fetchComparison() async throws -> PaperComparison {
         guard let base = URL(string: backendBaseURL), base.scheme != nil else {
-            throw URLError(.badURL)
+            throw CompareError.invalidBackendURL
         }
         let url = base.appendingPathComponent("/api/v1/ai/compare")
         var request = URLRequest(url: url)
@@ -317,17 +352,37 @@ struct CompareTableView: View {
             }
         }
         request.httpBody = try JSONEncoder().encode(CompareRequestBody(paperIDs: paperIDs))
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        if http.statusCode == 400 {
-            throw NSError(domain: "ScholarFeed", code: 400,
-                          userInfo: [NSLocalizedDescriptionKey: "对比需要 2–5 篇论文。"])
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch let urlError as URLError {
+            switch urlError.code {
+            case .timedOut: throw CompareError.timeout
+            case .notConnectedToInternet: throw CompareError.offline
+            default: throw CompareError.invalidResponse
+            }
         }
-        if http.statusCode == 503 {
-            throw NSError(domain: "ScholarFeed", code: 503,
-                          userInfo: [NSLocalizedDescriptionKey: "后端未配置 AI Key，对比不可用。"])
+        guard let http = response as? HTTPURLResponse else { throw CompareError.invalidResponse }
+        switch http.statusCode {
+        case 200..<300:
+            break
+        case 400:
+            throw CompareError.invalidRequest
+        case 404:
+            throw CompareError.notFound
+        case 429:
+            throw CompareError.rateLimited
+        case 503:
+            throw CompareError.aiUnavailable
+        case 504:
+            throw CompareError.timeout
+        default:
+            throw CompareError.badStatus(http.statusCode)
         }
-        guard (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
-        return try JSONDecoder().decode(PaperComparison.self, from: data)
+        do {
+            return try JSONDecoder().decode(PaperComparison.self, from: data)
+        } catch {
+            throw CompareError.invalidResponse
+        }
     }
 }

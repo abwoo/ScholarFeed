@@ -144,5 +144,6 @@ class PubMedAdapter:
         try:
             _get(f"{EUTILS}/einfo.fcgi?db=pubmed")
             return HealthResult(source_id=self.source_id, ok=True, http_status=200, status="ok")
-        except Exception as e:  # noqa: BLE001 - health check must not raise
-            return HealthResult(source_id=self.source_id, ok=False, status="error", detail=str(e))
+        except Exception:  # noqa: BLE001 - health check must not raise
+            return HealthResult(source_id=self.source_id, ok=False, status="error",
+                                detail="网络错误：无法连接 PubMed")

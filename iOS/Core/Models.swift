@@ -51,6 +51,37 @@ struct Paper: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+/// 容错解码（2026-11-30，错误处理轮）：后端/本地源的一条坏记录
+/// （缺字段、字段类型不对、sourceType 写了未知值）只影响这一篇，
+/// 不拖垮整个列表。缺失字段给兜底：标题“标题未知”、空数组、
+/// sourceType 默认 `.rss`、id 缺失时给一个本地唯一 id（不编 DOI）。
+/// 放在 extension 里，结构体的 memberwise init 不受影响。
+extension Paper {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        // `try? decodeIfPresent` 产生双重可选，先用 `?? nil` 压平一层。
+        let rawID: String? = (try? container.decodeIfPresent(String.self, forKey: .id)) ?? nil
+        id = rawID ?? "unknown-\(UUID().uuidString)"
+        let rawTitle: String? = (try? container.decodeIfPresent(String.self, forKey: .title)) ?? nil
+        title = rawTitle.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+            ?? "标题未知"
+        authors = ((try? container.decodeIfPresent([Author].self, forKey: .authors)) ?? nil) ?? []
+        doi = (try? container.decodeIfPresent(String.self, forKey: .doi)) ?? nil
+        pmid = (try? container.decodeIfPresent(String.self, forKey: .pmid)) ?? nil
+        arxivId = (try? container.decodeIfPresent(String.self, forKey: .arxivId)) ?? nil
+        journal = (try? container.decodeIfPresent(String.self, forKey: .journal)) ?? nil
+        publishedAt = (try? container.decodeIfPresent(Date.self, forKey: .publishedAt)) ?? nil
+        abstract = (try? container.decodeIfPresent(String.self, forKey: .abstract)) ?? nil
+        keywords = ((try? container.decodeIfPresent([String].self, forKey: .keywords)) ?? nil) ?? []
+        source = ((try? container.decodeIfPresent(String.self, forKey: .source)) ?? nil) ?? ""
+        sourceType = ((try? container.decodeIfPresent(SourceType.self, forKey: .sourceType)) ?? nil) ?? .rss
+        openAccess = ((try? container.decodeIfPresent(Bool.self, forKey: .openAccess)) ?? nil) ?? false
+        pdfUrl = (try? container.decodeIfPresent(URL.self, forKey: .pdfUrl)) ?? nil
+        versions = ((try? container.decodeIfPresent([PaperVersion].self, forKey: .versions)) ?? nil) ?? []
+        imageURL = nil
+    }
+}
+
 struct Author: Codable, Hashable, Sendable {
     var givenName: String?
     var familyName: String

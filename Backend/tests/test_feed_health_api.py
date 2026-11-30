@@ -44,7 +44,7 @@ def test_json_api_endpoint_is_not_applicable_not_a_failure():
     try:
         r = check_feed(f"http://127.0.0.1:{srv.server_port}/api.json")
         assert r.status == "not_applicable"
-        assert "health_check" in r.detail
+        assert "健康检查" in r.detail
     finally:
         srv.shutdown()
         srv.server_close()

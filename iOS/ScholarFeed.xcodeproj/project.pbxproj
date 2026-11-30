@@ -83,6 +83,12 @@
 		D5C68E48AF99A70EAEA102D1 /* ZoteroSyncView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6452F8F3CB3F01DDBD200F75 /* ZoteroSyncView.swift */; };
 		1771D0EE4B7FCAAE3D7D2E18 /* ReadLaterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23E2731F6998245290DD5937 /* ReadLaterView.swift */; };
 		1C96C7852CEFD4B8F9556673 /* ReadLater.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2695AAA5B7D7C36555796718 /* ReadLater.swift */; };
+		05767605E76A489D8FF320F0 /* UserFacingErrors.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A4CB45B44986B8025DDD533 /* UserFacingErrors.swift */; };
+		233678B66EFBD170DDE5065C /* UserFacingErrors.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A4CB45B44986B8025DDD533 /* UserFacingErrors.swift */; };
+		24818E9B6C8D69E11D8CB673 /* OnDeviceAvailability.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8E426EF7A4234A9A2A2E50C /* OnDeviceAvailability.swift */; };
+		D432E28D0ADCC61C23B42F39 /* OnDeviceAvailability.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8E426EF7A4234A9A2A2E50C /* OnDeviceAvailability.swift */; };
+		62A3F6AF76058303902FD541 /* SFDateFormatting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8435DE38D1B24706456BE68F /* SFDateFormatting.swift */; };
+		FD7524B179095EEB291492CB /* OnDeviceAvailabilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1F3440D1E0758C479A7718C /* OnDeviceAvailabilityTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -180,6 +186,10 @@
 		6452F8F3CB3F01DDBD200F75 /* ZoteroSyncView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZoteroSyncView.swift; sourceTree = "<group>"; };
 		23E2731F6998245290DD5937 /* ReadLaterView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadLaterView.swift; sourceTree = "<group>"; };
 		2695AAA5B7D7C36555796718 /* ReadLater.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadLater.swift; sourceTree = "<group>"; };
+		4A4CB45B44986B8025DDD533 /* UserFacingErrors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserFacingErrors.swift; sourceTree = "<group>"; };
+		E8E426EF7A4234A9A2A2E50C /* OnDeviceAvailability.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDeviceAvailability.swift; sourceTree = "<group>"; };
+		8435DE38D1B24706456BE68F /* SFDateFormatting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SFDateFormatting.swift; sourceTree = "<group>"; };
+		E1F3440D1E0758C479A7718C /* OnDeviceAvailabilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDeviceAvailabilityTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -258,6 +268,7 @@
 				83FD164265589FB1B5705570 /* ScholarFeedTests.swift */,
 				7377FDABAA18BA48124D8AB3 /* AppearanceOptionsTests.swift */,
 				BA93063B507345FDA78F42EF /* PluginRegistryTests.swift */,
+				E1F3440D1E0758C479A7718C /* OnDeviceAvailabilityTests.swift */,
 			);
 			path = Tests;
 			sourceTree = "<group>";
@@ -288,6 +299,8 @@
 				0108971E5A3FDD783B67448E /* PluginRegistry.swift */,
 				B52BD73AFC7ADD32415C5F17 /* Plugins.json */,
 				60311F6EA248AE032AB95A23 /* StoreBackup.swift */,
+				4A4CB45B44986B8025DDD533 /* UserFacingErrors.swift */,
+				E8E426EF7A4234A9A2A2E50C /* OnDeviceAvailability.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -319,6 +332,7 @@
 				D26363B272A090042065E65E /* Colors.swift */,
 				79F59A7B47D7C63CE63EA147 /* Components.swift */,
 				26AB9ECD3CA58A397078D04F /* Glass.swift */,
+				8435DE38D1B24706456BE68F /* SFDateFormatting.swift */,
 			);
 			path = DesignSystem;
 			sourceTree = "<group>";
@@ -536,6 +550,9 @@
 				573F08E9827651FA71B26BB2 /* StoreBackup.swift in Sources */,
 				BF474FA1FA3EF66ECAF0C392 /* AppearanceOptionsTests.swift in Sources */,
 				C898A94082F74AEC90E0D407 /* PluginRegistryTests.swift in Sources */,
+				233678B66EFBD170DDE5065C /* UserFacingErrors.swift in Sources */,
+				D432E28D0ADCC61C23B42F39 /* OnDeviceAvailability.swift in Sources */,
+				FD7524B179095EEB291492CB /* OnDeviceAvailabilityTests.swift in Sources */,
 				BE63C4127ED04479BA434DA3 /* PluginRegistry.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -622,6 +639,9 @@
 				573F08E9827651FA71B26BB2 /* StoreBackup.swift in Sources */,
 				40EE2801E0C8F2D9FC9E2CEB /* AISettingsView.swift in Sources */,
 				DAC32F9FD422FFA3C35B4368 /* AppearanceSettingsView.swift in Sources */,
+				05767605E76A489D8FF320F0 /* UserFacingErrors.swift in Sources */,
+				24818E9B6C8D69E11D8CB673 /* OnDeviceAvailability.swift in Sources */,
+				62A3F6AF76058303902FD541 /* SFDateFormatting.swift in Sources */,
 				EE303C36BFBE535524604D26 /* PluginListView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

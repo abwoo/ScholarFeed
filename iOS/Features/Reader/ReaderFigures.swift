@@ -17,6 +17,7 @@ struct FiguresSection: View {
         case idle
         case loading
         case loaded([PaperFigure])
+        case notFound
         case failed(String)
     }
 
@@ -40,6 +41,9 @@ struct FiguresSection: View {
                         figureRow(figure)
                     }
                 }
+            case .notFound:
+                Text("后端找不到这篇论文，无法加载图表。")
+                    .font(.caption).foregroundStyle(.secondary)
             case .failed(let reason):
                 Text(reason).font(.caption).foregroundStyle(.secondary)
                 Button("重试") { Task { await loadFigures() } }
@@ -112,11 +116,15 @@ struct FiguresSection: View {
             let response = try await withTimeout(seconds: 30) {
                 try await client.fetchFigures(id: paper.id)
             }
-            // 404（后端找不到这篇）时 response 为 nil：当作“没有图表”，
-            // 不算加载失败。
-            state = .loaded(response?.figures ?? [])
+            // 404（后端找不到这篇）时 response 为 nil：不再当作“没有图表”，
+            // 而是单独的“后端找不到这篇论文”状态，与空图表区分。
+            if let response {
+                state = .loaded(response.figures)
+            } else {
+                state = .notFound
+            }
         } catch {
-            state = .failed("图表加载失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)")
+            state = .failed("图表加载失败：\(error.userFacingMessage)")
         }
     }
 }

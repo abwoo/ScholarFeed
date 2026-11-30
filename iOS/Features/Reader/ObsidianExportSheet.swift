@@ -32,6 +32,7 @@ struct ObsidianExportSheet: View {
     @State private var errorMessage: String?
     @State private var successMessage: String?
     @State private var didExport = false
+    @State private var isExporting = false
 
     private var defaultFileName: String {
         ObsidianPaperExport.fileName(title: paper.title, year: paperYear)
@@ -61,7 +62,7 @@ struct ObsidianExportSheet: View {
                     TextField("文件名", text: $fileNameText)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    Text("默认“论文标题-年份.md”；非法字符（/ \\ : * ? \" < > |）会自动去掉。")
+                    Text("默认“论文标题-年份.md”；非法字符（/、\\、:、*、?、\"、<、>、|）会自动去掉。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
@@ -96,6 +97,7 @@ struct ObsidianExportSheet: View {
                         Button("完成") { dismiss() }
                     } else {
                         Button("导出") { export() }
+                            .disabled(isExporting)
                     }
                 }
             }
@@ -107,6 +109,11 @@ struct ObsidianExportSheet: View {
     }
 
     private func export() {
+        // Double-tap guard: openURL + didExport flip are not atomic,
+        // so a second tap before the state lands would open Obsidian twice.
+        guard !isExporting else { return }
+        isExporting = true
+        defer { if !didExport { isExporting = false } }
         errorMessage = nil
         successMessage = nil
         let vault = vaultText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -194,9 +201,7 @@ enum ObsidianPaperExport {
         let doi = (paper.doi ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         lines.append("DOI：\(doi.isEmpty ? "未提供" : doi)")
         let link: String
-        if !doi.isEmpty,
-           let encoded = doi.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
-           let doiURL = URL(string: "https://doi.org/\(encoded)") {
+        if !doi.isEmpty, let doiURL = DOIURL.url(for: doi) {
             link = doiURL.absoluteString
         } else if let pdfURL = paper.pdfUrl {
             link = pdfURL.absoluteString
@@ -236,7 +241,7 @@ enum ObsidianPaperExport {
         let fields: [(String, AIInterpretationField?)] = [
             ("研究问题", interpretation?.researchQuestion),
             ("逻辑链", interpretation?.logicChain),
-            ("方法深讲", interpretation?.methodDeepDive),
+            ("方法解读", interpretation?.methodDeepDive),
             ("验证方法", interpretation?.validationMethods),
             ("局限", interpretation?.limitations),
             ("可借鉴点", interpretation?.reusablePoints),

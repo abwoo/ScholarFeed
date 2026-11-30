@@ -41,10 +41,13 @@ from __future__ import annotations
 import datetime as dt
 import os
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from urllib.parse import quote, urlencode
 
 import httpx
+
+from adapters.base import backoff_delay
 
 CROSSREF_BASE = "https://api.crossref.org/works"
 OPENALEX_BASE = "https://api.openalex.org/works"
@@ -53,7 +56,8 @@ DEFAULT_CACHE_TTL_DAYS = 7
 CACHE_TTL_ENV_VAR = "SCHOLARFEED_CITATIONS_TTL_DAYS"
 
 # Back-off: 2s, 4s, 8s, 16s, 32s — total wait never exceeds 60 s.
-_BACKOFF_BASE_SECONDS = 2.0
+# The delay itself lives in adapters/base.py (single source of truth
+# for the Retry-After 60 s cap); _backoff_seconds below just delegates.
 _MAX_TOTAL_WAIT_SECONDS = 60.0
 _MAX_ATTEMPTS = 5
 
@@ -104,7 +108,11 @@ class CitationResult:
 # successes are stored, TTL 7 days by default)
 # ---------------------------------------------------------------------------
 
-_cache: dict[tuple[str, str], tuple[dt.datetime, CitationResult]] = {}
+# Bounded LRU cache: at most _CACHE_MAXSIZE entries; the least
+# recently used entry is evicted first. Expired entries are dropped
+# opportunistically on put (see _cache_put).
+_CACHE_MAXSIZE = 512
+_cache: OrderedDict[tuple[str, str], tuple[dt.datetime, CitationResult]] = OrderedDict()
 
 
 def default_ttl_days() -> int:
@@ -117,7 +125,9 @@ def default_ttl_days() -> int:
 
 def _cache_key(doi: str | None, openalex_id: str | None,
                direction: str) -> str:
-    return (doi or "").strip().lower() or (openalex_id or "").strip()
+    # DOI and OpenAlex id are both lowercased: "W123" and "w123" are
+    # the same work and must hit the same cache entry.
+    return (doi or "").strip().lower() or (openalex_id or "").strip().lower()
 
 
 def _cache_get(key: str, direction: str) -> CitationResult | None:
@@ -129,12 +139,23 @@ def _cache_get(key: str, direction: str) -> CitationResult | None:
             days=default_ttl_days()):
         del _cache[(key, direction)]
         return None
+    _cache.move_to_end((key, direction))
     result.from_cache = True
     return result
 
 
 def _cache_put(key: str, direction: str, result: CitationResult) -> None:
-    _cache[(key, direction)] = (dt.datetime.now(dt.timezone.utc), result)
+    now = dt.datetime.now(dt.timezone.utc)
+    ttl = dt.timedelta(days=default_ttl_days())
+    # Opportunistic sweep of cold (expired) entries, then LRU eviction
+    # of the oldest entries until the cache fits its bound.
+    for k in [k for k, (fetched_at, _) in _cache.items()
+              if now - fetched_at > ttl]:
+        del _cache[k]
+    _cache[(key, direction)] = (now, result)
+    _cache.move_to_end((key, direction))
+    while len(_cache) > _CACHE_MAXSIZE:
+        _cache.popitem(last=False)
 
 
 def clear_cache() -> None:
@@ -155,13 +176,10 @@ def _default_client() -> httpx.Client:
 
 def _backoff_seconds(attempt: int, retry_after: str | None) -> float:
     """Delay before retry ``attempt`` (0-based). Retry-After wins when
-    it parses; otherwise 2s, 4s, 8s, ..."""
-    if retry_after:
-        try:
-            return max(0.0, float(retry_after))
-        except ValueError:
-            pass
-    return _BACKOFF_BASE_SECONDS * (2 ** attempt)
+    it parses; otherwise 2s, 4s, 8s, ... — delegated to
+    ``adapters.base.backoff_delay`` so the 60 s Retry-After cap lives
+    in exactly one place (arXiv / Crossref / OpenAlex share it)."""
+    return backoff_delay(attempt, retry_after)
 
 
 def _get_json(client: httpx.Client, url: str, *,
@@ -169,17 +187,34 @@ def _get_json(client: httpx.Client, url: str, *,
     """GET a JSON endpoint with exponential back-off on 429.
 
     Returns the parsed JSON. Raises ``httpx.HTTPStatusError`` for
-    non-429 failures and ``httpx.HTTPError`` for transport failures;
-    on 429 it retries until the 60 s total-wait cap, then raises
-    ``RateLimitedError`` with a Chinese message."""
+    non-retryable failures; on 429 it retries until the 60 s
+    total-wait cap, then raises ``RateLimitedError`` with a Chinese
+    message. 5xx responses and transport errors are retried too
+    (at most 3 times, 2/4/8 s) — a single dropped connection or a
+    transient upstream 500 must not fail the whole citation chain."""
     waited = 0.0
+    transient_retries = 0
     last_exc: Exception | None = None
     for attempt in range(_MAX_ATTEMPTS):
         try:
             resp = client.get(url, headers={"User-Agent": USER_AGENT,
                                             "Accept": "application/json"})
         except httpx.HTTPError as e:
+            last_exc = e
+            if transient_retries < 3:
+                sleep_fn(2.0 * (2 ** transient_retries))
+                transient_retries += 1
+                continue
             raise
+        if resp.status_code >= 500:
+            last_exc = httpx.HTTPStatusError(
+                f"上游返回 HTTP {resp.status_code}", request=resp.request,
+                response=resp)
+            if transient_retries < 3:
+                sleep_fn(2.0 * (2 ** transient_retries))
+                transient_retries += 1
+                continue
+            resp.raise_for_status()
         if resp.status_code == 429:
             delay = _backoff_seconds(
                 attempt, resp.headers.get("Retry-After"))

@@ -40,10 +40,15 @@ def _get_session():
     return SessionLocal()
 
 
+FEED_HEALTH_KEEP_PER_SOURCE = 30
+
+
 def _persist_feed_health(source_id: str, status: str, http_status: int | None,
                          items: int, latest_date, detail: str) -> int | None:
     """Append one FeedHealth row; returns its id, or None if the DB is unavailable
-    (the check result itself is still returned to the caller)."""
+    (the check result itself is still returned to the caller). Only the
+    newest 30 rows per source are kept: older rows are deleted on
+    write, so the table cannot grow without bound."""
     from models import FeedHealth
     db = _get_session()
     try:
@@ -52,6 +57,16 @@ def _persist_feed_health(source_id: str, status: str, http_status: int | None,
         db.add(row)
         db.commit()
         db.refresh(row)
+        keep_ids = [r[0] for r in (db.query(FeedHealth.id)
+                                   .filter(FeedHealth.source_id == source_id)
+                                   .order_by(FeedHealth.id.desc())
+                                   .limit(FEED_HEALTH_KEEP_PER_SOURCE).all())]
+        if keep_ids:
+            (db.query(FeedHealth)
+             .filter(FeedHealth.source_id == source_id,
+                     ~FeedHealth.id.in_(keep_ids))
+             .delete(synchronize_session=False))
+            db.commit()
         return row.id
     except Exception:
         db.rollback()
@@ -151,23 +166,33 @@ def generate_daily_digest(user_id: int = 1) -> dict:
               - dt.timedelta(days=window_days))
     db = _get_session()
     try:
+        try:
+            from ingestion.fulltext import prune_expired_full_text_cache
+            prune_expired_full_text_cache(db)
+        except Exception:
+            pass
         interests = db.query(ResearchInterest).filter(
             ResearchInterest.user_id == user_id).all()
         keywords = [{"keyword": ri.keyword, "cluster": ri.cluster,
                      "weight": ri.weight} for ri in interests]
+        from sqlalchemy import and_ as _and, or_ as _or
+        from sqlalchemy.orm import selectinload as _selectinload
+        # The window cutoff is pushed into SQL (effective date =
+        # published_date, else created_at; a paper with neither date
+        # is kept) before limit(50): no full-table scan, no
+        # Python-side date filter.
         papers = (db.query(Paper)
+                  .options(_selectinload(Paper.journal))
+                  .filter(_or(
+                      Paper.published_date >= cutoff,
+                      _and(Paper.published_date.is_(None),
+                           Paper.created_at >= cutoff),
+                      _and(Paper.published_date.is_(None),
+                           Paper.created_at.is_(None))))
                   .order_by(Paper.published_date.desc().nullslast(),
                             Paper.created_at.desc())
                   .limit(50).all())
-        recent = []
-        for p in papers:
-            effective = p.published_date or p.created_at
-            if effective is not None:
-                eff = effective if effective.tzinfo is not None else effective.replace(tzinfo=dt.timezone.utc)
-                if eff >= cutoff:
-                    recent.append(p)
-            else:
-                recent.append(p)
+        recent = list(papers)
         # Window empty: `recent` stays empty and build_digest emits an
         # explicitly empty digest ("今日暂无新论文"). Older papers are
         # NOT pulled in to fill it — a digest dated today listing
@@ -193,12 +218,11 @@ def generate_daily_digest(user_id: int = 1) -> dict:
         digest = build_digest(scored, today)
         # Persist (upsert same user+calendar date).
         stamp = dt.datetime.combine(today, dt.time.min, tzinfo=dt.timezone.utc)
-        existing = None
-        for d in db.query(Digest).filter(Digest.user_id == user_id).all():
-            dv = d.date
-            if isinstance(dv, dt.datetime) and dv.date() == today:
-                existing = d
-                break
+        existing = (db.query(Digest)
+                    .filter(Digest.user_id == user_id,
+                            Digest.date >= stamp,
+                            Digest.date < stamp + dt.timedelta(days=1))
+                    .first())
         if existing is not None:
             existing.title = digest["title"]
             existing.body_markdown = digest["body_markdown"]

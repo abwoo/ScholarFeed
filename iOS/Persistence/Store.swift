@@ -596,36 +596,52 @@ enum Store {
     // 整篇笔记（PaperNote）则根本没有 Store 层。以下四个方法是
     // Reader 的高亮/笔记编辑器调用的唯一写入口，全部返回是否
     // 成功，失败时 UI 给中文原因而不是静默。
+    //
+    // 错误处理轮（2026-11-30）：写操作返回 `Result<Void, StoreError>`
+    // 而不是 Bool，调用方能区分“找不到这条记录”与“保存失败”，
+    // 各给一句中文原因。没有把 Store 全改成 throws：只有这几个有
+    // 用户可见提示的调用链改了，其余方法保持原样。
+    enum StoreError: Error, LocalizedError {
+        case notFound(String)
+        case saveFailed
+
+        var errorDescription: String? {
+            switch self {
+            case .notFound(let what): return "找不到\(what)，可能已被删除。"
+            case .saveFailed: return "保存失败，请检查存储空间后重试。"
+            }
+        }
+    }
 
     /// Updates one highlight's text / note. Returns false when no row
     /// with that id exists (already deleted elsewhere).
     @MainActor
     @discardableResult
-    static func updateHighlight(id: UUID, text: String, note: String?, in context: ModelContext) -> Bool {
+    static func updateHighlight(id: UUID, text: String, note: String?, in context: ModelContext) -> Result<Void, StoreError> {
         let descriptor = FetchDescriptor<StoredHighlight>(predicate: #Predicate { $0.id == id })
-        guard let row = try? context.fetch(descriptor).first else { return false }
+        guard let row = try? context.fetch(descriptor).first else { return .failure(.notFound("这条高亮")) }
         row.text = text
         row.note = note
         do {
             try context.save()
-            return true
+            return .success(())
         } catch {
-            return false
+            return .failure(.saveFailed)
         }
     }
 
     /// Deletes one highlight. Returns false when no row with that id exists.
     @MainActor
     @discardableResult
-    static func deleteHighlight(id: UUID, in context: ModelContext) -> Bool {
+    static func deleteHighlight(id: UUID, in context: ModelContext) -> Result<Void, StoreError> {
         let descriptor = FetchDescriptor<StoredHighlight>(predicate: #Predicate { $0.id == id })
-        guard let row = try? context.fetch(descriptor).first else { return false }
+        guard let row = try? context.fetch(descriptor).first else { return .failure(.notFound("这条高亮")) }
         context.delete(row)
         do {
             try context.save()
-            return true
+            return .success(())
         } catch {
-            return false
+            return .failure(.saveFailed)
         }
     }
 
@@ -640,7 +656,7 @@ enum Store {
     /// when the save itself throws; callers surface that in Chinese.
     @MainActor
     @discardableResult
-    static func savePaperNote(_ note: PaperNote, in context: ModelContext) -> Bool {
+    static func savePaperNote(_ note: PaperNote, in context: ModelContext) -> Result<Void, StoreError> {
         let paperID = note.paperID
         let descriptor = FetchDescriptor<StoredPaperNote>(predicate: #Predicate { $0.paperID == paperID })
         if let row = try? context.fetch(descriptor).first {
@@ -651,24 +667,24 @@ enum Store {
         }
         do {
             try context.save()
-            return true
+            return .success(())
         } catch {
-            return false
+            return .failure(.saveFailed)
         }
     }
 
     /// Deletes one paper's note. Returns false when there was no note.
     @MainActor
     @discardableResult
-    static func deletePaperNote(paperID: String, in context: ModelContext) -> Bool {
+    static func deletePaperNote(paperID: String, in context: ModelContext) -> Result<Void, StoreError> {
         let descriptor = FetchDescriptor<StoredPaperNote>(predicate: #Predicate { $0.paperID == paperID })
-        guard let row = try? context.fetch(descriptor).first else { return false }
+        guard let row = try? context.fetch(descriptor).first else { return .failure(.notFound("这篇的笔记")) }
         context.delete(row)
         do {
             try context.save()
-            return true
+            return .success(())
         } catch {
-            return false
+            return .failure(.saveFailed)
         }
     }
 

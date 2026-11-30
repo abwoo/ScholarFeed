@@ -9,22 +9,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from adapters.base import HealthResult, RawItem
+from adapters.base import MAX_RETRY_AFTER_S, HealthResult, RateLimitedError, RawItem
+from adapters.base import backoff_delay
 from adapters.registry import register
 from adapters.rss.parser import parse_feed_bytes
 
 API = "http://export.arxiv.org/api/query"
 MAX_RETRIES = 3
-
-
-def backoff_delay(attempt: int, retry_after: str | None = None) -> float:
-    """Exponential backoff: 2s, 4s, 8s; Retry-After header wins when present."""
-    if retry_after:
-        try:
-            return max(float(retry_after), 1.0)
-        except ValueError:
-            pass
-    return 2.0 * (2 ** attempt)
 
 
 def _get_with_retry(url: str, headers: dict, max_retries: int = MAX_RETRIES,
@@ -46,7 +37,17 @@ def _get_with_retry(url: str, headers: dict, max_retries: int = MAX_RETRIES,
         except urllib.error.HTTPError as e:
             last_exc = e
             if e.code in (429, 503) and attempt < max_retries:
-                sleep(backoff_delay(attempt, e.headers.get("Retry-After")))
+                retry_after = e.headers.get("Retry-After")
+                try:
+                    reset_in = float(retry_after) if retry_after else None
+                except ValueError:
+                    reset_in = None
+                if reset_in is not None and reset_in > MAX_RETRY_AFTER_S:
+                    # Budget exhausted until a distant reset (e.g. 62177 s):
+                    # sleeping that long would stall the run for ~17 h.
+                    raise RateLimitedError("arxiv", status=e.code,
+                                           retry_after=retry_after) from e
+                sleep(backoff_delay(attempt, retry_after))
                 continue
             raise
         except (http.client.RemoteDisconnected, urllib.error.URLError,

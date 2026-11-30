@@ -6,6 +6,7 @@ Dates are normalised to UTC datetimes; missing identifiers stay None (never inve
 from __future__ import annotations
 
 import datetime as dt
+import html
 import re
 
 from adapters.base import RawItem
@@ -21,26 +22,43 @@ _AUTHOR_SUFFIX_RE = re.compile(r"\s+(?:--|—|–)\s+by\s+\S+(?:\s+\S+)+$", re.I
 
 
 def clean_title(title: str) -> str:
-    title = WS.sub(" ", (title or "").strip())
+    # 标题常带 HTML 实体（如 &amp; &quot;）：先解实体再压空白，
+    # 否则界面会原样显示 "&amp;"。
+    title = html.unescape(title or "")
+    title = WS.sub(" ", title.strip())
     return _AUTHOR_SUFFIX_RE.sub("", title).strip()
+
+
+def clean_abstract(abstract: str | None) -> str | None:
+    """摘要同样解实体并压空白；空摘要返回 None，不编内容。"""
+    text = html.unescape(abstract or "").strip()
+    return WS.sub(" ", text) or None
 
 
 def clean_authors(authors: list[str]) -> list[str]:
     out = []
     for a in authors or []:
-        a = WS.sub(" ", a.strip())
+        a = WS.sub(" ", html.unescape(a).strip())
         if a and a.lower() not in ("et al", "et al."):
             out.append(a)
     return out
+
+
+def clean_journal(journal: str | None) -> str | None:
+    """期刊名同样解实体；空值保持 None。"""
+    if journal is None:
+        return None
+    text = WS.sub(" ", html.unescape(journal).strip())
+    return text or None
 
 
 def normalize(item: RawItem, journal_override: str | None = None) -> dict:
     """Returns a Paper-shaped dict ready for the DB writer."""
     return {
         "title": clean_title(item.title),
-        "abstract": (item.abstract or "").strip() or None,
+        "abstract": clean_abstract(item.abstract),
         "authors": clean_authors(item.authors),
-        "journal_name": journal_override or item.journal,
+        "journal_name": clean_journal(journal_override or item.journal),
         "published_date": item.published,
         "doi": clean_doi(item.doi),
         "pmid": (item.pmid or "").strip() or None,

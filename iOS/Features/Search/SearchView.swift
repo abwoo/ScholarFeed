@@ -16,6 +16,10 @@ struct SearchView: View {
     @State private var query = ""
     @State private var backendResults: [Paper] = []
     @State private var backendError: String?
+    @State private var isSearching = false
+    /// Debounce task for backend search: cancelled and replaced on
+    /// every keystroke, so typing does not fire one request per character.
+    @State private var searchTask: Task<Void, Never>?
     @State private var filterID = ""
     @State private var sortOrder: SearchSort = .relevance
 
@@ -94,7 +98,7 @@ struct SearchView: View {
                 if query.isEmpty {
                     Section {
                         if savedSearches.isEmpty {
-                            Text("还没有已保存的检索，在上方搜索后保存。")
+                            Text("还没有已保存的搜索，在上方搜索后保存。")
                                 .foregroundStyle(.secondary)
                         } else {
                             ForEach(savedSearches, id: \.self) { term in
@@ -105,13 +109,13 @@ struct SearchView: View {
                             .onDelete(perform: deleteSavedSearches)
                         }
                     } header: {
-                        Text("已保存的检索")
+                        Text("已保存的搜索")
                     }
                 } else {
                     if !isQuerySaved {
                         Section {
                             Button { saveCurrentQuery() } label: {
-                                Label("保存此检索", systemImage: "bookmark")
+                                Label("保存这次搜索", systemImage: "magnifyingglass")
                             }
                         }
                     }
@@ -129,8 +133,23 @@ struct SearchView: View {
                         }
                         .pickerStyle(.menu)
                     }
+                    if isSearching {
+                        Section {
+                            ProgressView("正在搜索后端…")
+                        }
+                    }
+                    if let backendError {
+                        Section {
+                            Text(backendError).foregroundStyle(.secondary)
+                            Button("重试") { Task { await searchBackend(query: query) } }
+                        }
+                    }
                     if localResults.isEmpty && filteredBackendResults.isEmpty {
-                        ContentUnavailableView.search(text: query)
+                        // 有后端错误时不盖住错误：空结果页优先显示错误区
+                        // （含重试），上面已显示，这里不再重复画空状态。
+                        if backendError == nil {
+                            ContentUnavailableView.search(text: query)
+                        }
                     } else {
                         Section("本地结果") {
                             ForEach(localResults) { scored in
@@ -152,16 +171,21 @@ struct SearchView: View {
                                 }
                             }
                         }
-                        if let backendError {
-                            Section { Text(backendError).foregroundStyle(.secondary) }
-                        }
                     }
                 }
             }
-            .navigationTitle("Search")
+            .navigationTitle("搜索")
             .searchable(text: $query, prompt: "标题、作者、期刊、关键词")
             .onChange(of: query) { _, newValue in
-                Task { await searchBackend(query: newValue) }
+                // 300ms 防抖：每敲一个字都取消上一个待发任务，只发
+                // 停下后的那一次；慢请求后返回也不覆盖新查询的结果
+                // （见 searchBackend 里的二次核对）。
+                searchTask?.cancel()
+                searchTask = Task {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    guard !Task.isCancelled else { return }
+                    await searchBackend(query: newValue)
+                }
             }
         }
     }
@@ -185,11 +209,24 @@ struct SearchView: View {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 2 else { return }
         let client = APIClient(baseURLString: appState.backendBaseURL)
-        guard client.isConfigured else { return } // local-only mode: no error shown
+        guard client.isConfigured else {
+            // 未配后端不是静默跳过：明说“仅搜本地，后端未配置”，
+            // 本地结果照常显示。
+            backendError = "仅搜本地，后端未配置。"
+            return
+        }
+        isSearching = true
+        defer { isSearching = false }
         do {
-            backendResults = try await client.searchPapers(query: trimmed)
+            let results = try await client.searchPapers(query: trimmed)
+            // 慢请求后返回不覆盖新查询结果：任务被取消时直接丢弃；
+            // 即便取消没赶上，也只在查询仍是本次时才写入。
+            guard !Task.isCancelled,
+                  trimmed == self.query.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+            backendResults = results
         } catch {
-            backendError = error.localizedDescription
+            guard !Task.isCancelled else { return }
+            backendError = error.userFacingMessage
         }
     }
 }

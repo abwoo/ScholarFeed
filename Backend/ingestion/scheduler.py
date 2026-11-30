@@ -98,8 +98,11 @@ def poll_sources(source_specs: list[dict], since: dt.datetime | None = None,
     if db is not None and all_new:
         try:
             from ingestion.writer import ingest_items
+            # The same limiter instance: enrichment shares the run's
+            # Crossref budget instead of opening a second one.
             report["ingest"] = ingest_items(db, all_new, enrich=enrich,
-                                            mailto=mailto, max_enrich=max_enrich)
+                                            mailto=mailto, max_enrich=max_enrich,
+                                            limiter=limiter)
         except Exception as e:  # noqa: BLE001 - ingest failure never fails the poll
             report["ingest"] = {"stored": 0, "duplicates": 0, "skipped": len(all_new),
                                 "enriched": 0, "persisted": False, "error": str(e)}

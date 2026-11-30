@@ -29,12 +29,17 @@ from __future__ import annotations
 
 from typing import Any
 
+import logging
+
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from plugins import store
 from plugins import zotero as zotero_plugin
-from plugins.errors import PluginError, PluginNotConnectedError
+from plugins.errors import (PluginError, PluginNotConnectedError,
+                            plugin_error_detail, plugin_http_status)
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -106,7 +111,10 @@ def zotero_pull(body: ZoteroPullBody):
         raise HTTPException(status_code=502,
                             detail=str(e) + " " + ZOTERO_SETUP_HINT) from e
     except PluginError as e:
-        raise HTTPException(status_code=502, detail=str(e)) from e
+        logger.warning("Zotero 拉取失败：%s", type(e).__name__)
+        raise HTTPException(
+            status_code=plugin_http_status(e),
+            detail=plugin_error_detail(e, key_hint=ZOTERO_SETUP_HINT)) from e
     conflicts = []
     if body.local_items:
         conflicts = zotero_plugin.detect_conflicts(body.local_items, items)
@@ -125,7 +133,10 @@ def zotero_push(body: ZoteroPushBody):
         raise HTTPException(status_code=502,
                             detail=str(e) + " " + ZOTERO_SETUP_HINT) from e
     except PluginError as e:
-        raise HTTPException(status_code=502, detail=str(e)) from e
+        logger.warning("Zotero 推送失败：%s", type(e).__name__)
+        raise HTTPException(
+            status_code=plugin_http_status(e),
+            detail=plugin_error_detail(e, key_hint=ZOTERO_SETUP_HINT)) from e
     successful = (result or {}).get("successful") or {}
     failed = (result or {}).get("failed") or {}
     return {"pushed": len(successful), "failed": failed,

@@ -17,13 +17,16 @@ see ``api.config.AIConfig`` and ``Documentation/ai.md``.
   whether a key exists. The key itself is NEVER returned.
 
 Error mapping (all Chinese, never leaking the key):
-  AI not configured -> 503; provider 401 -> 502; provider 429 -> 429;
-  provider timeout -> 504; other provider failures -> 502.
+  AI not configured -> 503; provider 401 -> 401 ("AI Key 无效");
+  provider 400 -> 400; provider 429 -> 429; provider timeout -> 504;
+  other provider failures -> 502.
 """
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
+from collections import OrderedDict
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -31,6 +34,7 @@ from sqlalchemy.orm import Session
 
 from api.config import AIConfig, get_ai_config
 from api.deps import get_db
+from api.errors import PAPER_NOT_FOUND
 from intelligence.ai_client import (
     AIClient, AIError, NOT_MENTIONED, NOT_VERIFIED, _strip_code_fence,
     _verify_quote_list,
@@ -41,12 +45,12 @@ router = APIRouter()
 # AIError kind -> HTTP status for the interpret endpoint.
 _STATUS_BY_KIND = {
     "not_configured": 503,
-    "unauthorized": 502,
+    "unauthorized": 401,
     "rate_limited": 429,
     "timeout": 504,
     "transport": 502,
     "bad_response": 502,
-    "bad_request": 502,
+    "bad_request": 400,
 }
 
 
@@ -185,7 +189,7 @@ def _resolve_paper_input(db: Session, req) -> tuple:
         from api.routers.papers import public_id, resolve_paper
         paper = resolve_paper(db, paper_id)
         if paper is None:
-            raise HTTPException(status_code=404, detail="paper not found")
+            raise HTTPException(status_code=404, detail=PAPER_NOT_FOUND)
         title = title or paper.title
         abstract = abstract if abstract is not None else paper.abstract
         paper_id = public_id(paper)
@@ -240,6 +244,68 @@ def _enforce_interpret_guarantees(result: dict, title: str | None,
     return out, basis
 
 
+# ---------------------------------------------------------------------------
+# Response cache (item 16): successful interpret/ask results only, 7-day
+# TTL, bounded LRU (512 entries). Key: endpoint + paper_id + basis +
+# model + full-text fetched_at (or a hash of the supplied text when the
+# request carries no paper_id). Failures are never cached, so a retry
+# after a provider error re-runs the model instead of serving the miss.
+# ---------------------------------------------------------------------------
+_AI_CACHE_TTL = dt.timedelta(days=7)
+_AI_CACHE_MAXSIZE = 512
+_ai_cache: OrderedDict[str, tuple[dt.datetime, dict]] = OrderedDict()
+
+
+def _ai_cache_key(kind: str, paper_id: str | None, basis: str,
+                  model: str, fetched_at, title: str | None,
+                  abstract: str | None, full_text: str | None,
+                  question: str | None = None) -> str:
+    material = "\n".join([
+        kind, paper_id or "", basis, model,
+        fetched_at.isoformat() if fetched_at is not None else "",
+        title or "", abstract or "", full_text or "", question or "",
+    ])
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def _ai_cache_get(key: str) -> dict | None:
+    row = _ai_cache.get(key)
+    if row is None:
+        return None
+    fetched_at, payload = row
+    if (dt.datetime.now(dt.timezone.utc) - fetched_at) > _AI_CACHE_TTL:
+        del _ai_cache[key]
+        return None
+    _ai_cache.move_to_end(key)
+    return dict(payload)
+
+
+def _ai_cache_put(key: str, payload: dict) -> None:
+    _ai_cache[key] = (dt.datetime.now(dt.timezone.utc), dict(payload))
+    _ai_cache.move_to_end(key)
+    while len(_ai_cache) > _AI_CACHE_MAXSIZE:
+        _ai_cache.popitem(last=False)
+
+
+def clear_ai_cache() -> None:
+    """Test hook: drop every cached AI response."""
+    _ai_cache.clear()
+
+
+def _full_text_fetched_at(db: Session, paper_db_id: int):
+    """fetched_at of the fresh full-text cache row, else None."""
+    try:
+        from models import FullTextCache
+        row = (db.query(FullTextCache)
+               .filter(FullTextCache.paper_id == paper_db_id).first())
+        if row is not None and _cache_row_is_fresh(
+                getattr(row, "fetched_at", None)):
+            return getattr(row, "fetched_at", None)
+    except Exception:
+        pass
+    return None
+
+
 class InterpretRequest(BaseModel):
     paper_id: str | None = None  # DOI or integer db id; resolved from the DB
     title: str | None = None
@@ -256,6 +322,7 @@ class InterpretResponse(BaseModel):
     paper_id: str | None = None
     basis: str  # "abstract" | "full_text"
     model: str
+    from_cache: bool = False
     research_question: InterpretField
     logic_chain: InterpretField
     method_deep_dive: InterpretField
@@ -302,6 +369,19 @@ def interpret_paper(req: InterpretRequest, db: Session = Depends(get_db),
             status_code=400,
             detail="需要 paper_id 或 title：未提供可解读的论文。",
         )
+    basis_hint = "full_text" if full_text and full_text.strip() else "abstract"
+    model_name = getattr(getattr(client, "config", None), "model", "") or ""
+    fetched_at = None
+    if req.paper_id:
+        from api.routers.papers import resolve_paper as _resolve
+        _paper = _resolve(db, req.paper_id)
+        if _paper is not None:
+            fetched_at = _full_text_fetched_at(db, _paper.id)
+    cache_key = _ai_cache_key("interpret", paper_id, basis_hint, model_name,
+                              fetched_at, title, abstract, full_text)
+    cached = _ai_cache_get(cache_key)
+    if cached is not None:
+        return InterpretResponse(**{**cached, "from_cache": True})
     try:
         result = client.interpret_paper(title=title, abstract=abstract,
                                         full_text=full_text)
@@ -310,7 +390,7 @@ def interpret_paper(req: InterpretRequest, db: Session = Depends(get_db),
                             detail=exc.message)
     fields, basis = _enforce_interpret_guarantees(result, title, abstract,
                                                  full_text)
-    return InterpretResponse(
+    response = InterpretResponse(
         paper_id=paper_id,
         basis=basis,
         model=result.get("model") or client.config.model,
@@ -321,6 +401,8 @@ def interpret_paper(req: InterpretRequest, db: Session = Depends(get_db),
         limitations=fields["limitations"],
         reusable_points=fields["reusable_points"],
     )
+    _ai_cache_put(cache_key, response.model_dump())
+    return response
 
 
 class AskRequest(BaseModel):
@@ -337,6 +419,7 @@ class AskResponse(BaseModel):
     quotes: list[str] = []
     basis: str  # "abstract" | "full_text"
     model: str  # the engine/model that answered, so one call is visible as one call
+    from_cache: bool = False
 
 
 @router.post("/ask", response_model=AskResponse)
@@ -362,6 +445,20 @@ def ask_about_paper(req: AskRequest, db: Session = Depends(get_db),
             status_code=400,
             detail="需要 paper_id 或 title：未提供可提问的论文。",
         )
+    basis_hint = "full_text" if full_text and full_text.strip() else "abstract"
+    model_name = getattr(getattr(client, "config", None), "model", "") or ""
+    fetched_at = None
+    if req.paper_id:
+        from api.routers.papers import resolve_paper as _resolve
+        _paper = _resolve(db, req.paper_id)
+        if _paper is not None:
+            fetched_at = _full_text_fetched_at(db, _paper.id)
+    cache_key = _ai_cache_key("ask", paper_id, basis_hint, model_name,
+                              fetched_at, title, abstract, full_text,
+                              question=req.question.strip())
+    cached = _ai_cache_get(cache_key)
+    if cached is not None:
+        return AskResponse(**{**cached, "from_cache": True})
     try:
         result = client.ask_question(title=title,
                                      question=req.question.strip(),
@@ -383,13 +480,15 @@ def ask_about_paper(req: AskRequest, db: Session = Depends(get_db),
         "full_text" if full_text and full_text.strip() else "abstract")
     if basis not in ("abstract", "full_text"):
         basis = "abstract"
-    return AskResponse(
+    response = AskResponse(
         paper_id=paper_id,
         answer=answer,
         quotes=quotes,
         basis=basis,
         model=result.get("model") or client.config.model,
     )
+    _ai_cache_put(cache_key, response.model_dump())
+    return response
 
 
 # ---------------------------------------------------------------------------

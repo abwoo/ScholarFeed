@@ -14,9 +14,9 @@ import SwiftUI
 ///     source: rss_content | arxiv_html | europe_pmc | pdf | exa,
 ///     text, reason, ...}；没有 `has_full_text` 字段，以 status
 ///    为准；reason 为空字符串时当作没有原因。
-/// 3. 有全文时显示正文：分段排版（原文换行原样保留）、可选中；
-///    正文不太长时复用摘要的 HighlightableAbstractView 桥接，
-///    选中就能高亮（同一篇的高亮列表共用）；正文过长时改用普通
+/// 3. 有全文时显示全文：分段排版（原文换行原样保留）、可选中；
+///    全文不太长时复用摘要的 HighlightableAbstractView 桥接，
+///    选中就能高亮（同一篇的高亮列表共用）；全文过长时改用普通
 ///    Text + .textSelection（UITextView 在 ScrollView 里算超长
 ///    文本的 intrinsic 高度会很慢，长文仍可选中、只是不能点菜单
 ///    高亮）。没有全文时明确显示“只有摘要”+ 后端给的原因，不编正文。
@@ -153,14 +153,14 @@ struct FullTextSection: View {
         var parts: [String] = []
         if let source = entry.source, !source.isEmpty { parts.append("来源：\(source)") }
         if fromCache {
-            parts.append("本地缓存（\(entry.fetchedAt, style: .date)抓取，7 天内有效）")
+            parts.append("本地缓存（于 \(SFDateFormatting.dateString(entry.fetchedAt))抓取，7 天内有效）")
         }
         if !parts.isEmpty {
             Text(parts.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
         }
     }
 
-    /// 正文显示：不太长时复用摘要的 HighlightableAbstractView
+    /// 全文显示：不太长时复用摘要的 HighlightableAbstractView
     /// （选中即高亮，与摘要共用同一篇的高亮列表）；过长时用普通
     /// Text + .textSelection，仍可选中复制。
     @ViewBuilder
@@ -276,7 +276,7 @@ struct FullTextSection: View {
             }
             applyFullTextResponse(response)
         } catch {
-            state = .failed("全文加载失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)")
+            state = .failed("全文加载失败：\(error.userFacingMessage)")
         }
     }
 
@@ -328,13 +328,15 @@ struct FullTextSection: View {
         } catch let error as APIClient.APIError {
             // 后端约定：Exa 未接通时 fetch-full-text 返回 502（不是
             // 通用的“后端出错”），直接给接 Key 的指引。
-            if case .badStatus(let code) = error, code == 502 {
+            if case .serverError(let code) = error, code == 502 {
+                exaFetchError = "Exa 抓全文失败：后端未接 Exa（502）。请去设置 → 插件 → Exa 接 Key，或在后端配置 EXA_API_KEY。"
+            } else if case .badStatus(let code) = error, code == 502 {
                 exaFetchError = "Exa 抓全文失败：后端未接 Exa（502）。请去设置 → 插件 → Exa 接 Key，或在后端配置 EXA_API_KEY。"
             } else {
-                exaFetchError = "Exa 抓全文失败：\(error.errorDescription ?? error.localizedDescription)"
+                exaFetchError = "Exa 抓全文失败：\(error.errorDescription ?? error.userFacingMessage)"
             }
         } catch {
-            exaFetchError = "Exa 抓全文失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)"
+            exaFetchError = "Exa 抓全文失败：\(error.userFacingMessage)"
         }
     }
 
@@ -355,13 +357,27 @@ struct FullTextSection: View {
             switch error {
             case .notFound:
                 exaSearchState = .failed("后端暂未提供 Exa 搜索接口（/api/v1/plugins/exa/search 返回 404），等后端接好后再试。")
+            case .unauthorized:
+                exaSearchState = .failed("Exa 搜索失败：后端返回 401（未授权），请检查后端配置，稍后重试。")
+            case .rateLimited:
+                exaSearchState = .failed("Exa 搜索失败：请求过于频繁（429），请稍等片刻再试。")
+            case .serverError(let code) where code == 502:
+                exaSearchState = .failed("Exa 搜索失败：后端 Exa 暂不可用（502），请检查插件页的 Exa 接入，稍后重试。")
+            case .serverError(let code) where code == 500:
+                exaSearchState = .failed("Exa 搜索失败：后端出错（500），请稍后重试。")
+            case .serverError(let code) where code == 504:
+                exaSearchState = .failed("Exa 搜索超时（504），请检查网络后重试。")
+            case .timeout:
+                exaSearchState = .failed("Exa 搜索超时，请检查网络后重试。")
+            case .offline:
+                exaSearchState = .failed("Exa 搜索失败：无网络连接，请检查网络后重试。")
             case .badStatus(let code):
                 exaSearchState = .failed("Exa 搜索失败：后端返回 HTTP \(code)。")
             default:
-                exaSearchState = .failed("Exa 搜索失败：\(error.errorDescription ?? error.localizedDescription)")
+                exaSearchState = .failed("Exa 搜索失败：\(error.errorDescription ?? error.userFacingMessage)")
             }
         } catch {
-            exaSearchState = .failed("Exa 搜索失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)")
+            exaSearchState = .failed("Exa 搜索失败：\(error.userFacingMessage)")
         }
     }
 }

@@ -19,8 +19,15 @@ from adapters.openalex.openalex_client import OpenAlexAdapter, _reconstruct as _
 ENRICHABLE_FIELDS = ("journal_name", "authors", "abstract")
 
 
-def enrich_by_doi(doi: str, mailto: str = "") -> dict:
-    """Returns Crossref work metadata for a DOI, {} when unavailable."""
+def enrich_by_doi(doi: str, mailto: str = "", limiter=None) -> dict:
+    """Returns Crossref work metadata for a DOI, {} when unavailable.
+
+    ``limiter`` is the run's shared Crossref RateLimiter: enrichment
+    draws from the same 6–8 query budget as fetching, instead of
+    minting a second budget. When the budget is spent, {} is returned
+    (the OpenAlex fallback in :func:`enrich_paper_dict` still runs)."""
+    if limiter is not None and not limiter.acquire():
+        return {}
     try:
         import urllib.parse
         data = crossref_get(f"https://api.crossref.org/works/{urllib.parse.quote(doi)}",
@@ -66,7 +73,7 @@ def _openalex_fields(work: dict) -> dict:
     }
 
 
-def enrich_paper_dict(d: dict, mailto: str = "") -> dict:
+def enrich_paper_dict(d: dict, mailto: str = "", limiter=None) -> dict:
     """One best-effort fill attempt for a normalised paper dict, in place.
 
     Only runs when the dict has a DOI *and* is missing at least one of
@@ -82,7 +89,13 @@ def enrich_paper_dict(d: dict, mailto: str = "") -> dict:
     if not doi or not missing:
         return d
     try:
-        fields = _crossref_fields(enrich_by_doi(doi, mailto=mailto))
+        # The shared budget is spent here, before the lookup: calling
+        # enrich_by_doi with a limiter kwarg would break callers that
+        # stub it with a (doi, mailto) signature.
+        if limiter is not None and not limiter.acquire():
+            fields = {}
+        else:
+            fields = _crossref_fields(enrich_by_doi(doi, mailto=mailto))
         source = "crossref"
         if not any(fields.get(f) for f in missing):
             fields = _openalex_fields(enrich_via_openalex(doi))

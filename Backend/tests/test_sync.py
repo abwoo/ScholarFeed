@@ -155,7 +155,8 @@ def test_conflict_remote_newer_rejects_local_change(client, db):
     server_id = subscription_uuid(sub.id)
     out = _sync(client, [_change(server_id, updated_at=MID,
                                  title="Local Title")])
-    assert out["rejected"] == [{"id": server_id, "reason": "remote_newer"}]
+    assert out["rejected"] == [{"id": server_id, "reason": "对方更新",
+                                "code": "remote_newer"}]
     assert server_id not in out["applied"]
     # The winning remote version is returned so the client can apply it.
     assert any(c["id"] == server_id and c["title"] == "Server Title"
@@ -174,7 +175,8 @@ def test_conflict_winner_returned_even_when_older_than_since(client, db):
     out = _sync(client, [_change(server_id, updated_at=MID,
                                  title="Local Title")],
                 since="2031-01-01T00:00:00Z")
-    assert out["rejected"] == [{"id": server_id, "reason": "remote_newer"}]
+    assert out["rejected"] == [{"id": server_id, "reason": "对方更新",
+                                "code": "remote_newer"}]
     assert any(c["id"] == server_id and c["title"] == "Server Title"
                for c in out["changes"])
 
@@ -193,7 +195,8 @@ def test_conflict_local_newer_applies(client, db):
 # --- 4. Tombstone: delete propagates, resurrect needs a newer edit --------
 
 def test_tombstone_push_hides_subscription_but_keeps_row(client, db):
-    sub = _add_server_subscription(db, "Doomed", "https://d.example/rss")
+    sub = _add_server_subscription(db, "Doomed", "https://d.example/rss",
+                                   updated_at=OLD)
     server_id = subscription_uuid(sub.id)
     out = _sync(client, [_change(server_id, updated_at=NEW, is_deleted=True,
                                  deleted_at=NEW)])
@@ -222,7 +225,8 @@ def test_tombstone_for_unknown_id_is_acknowledged_not_an_error(client):
 
 
 def test_resurrect_needs_edit_newer_than_tombstone(client, db):
-    sub = _add_server_subscription(db, "Back", "https://b.example/rss")
+    sub = _add_server_subscription(db, "Back", "https://b.example/rss",
+                                   updated_at=OLD)
     server_id = subscription_uuid(sub.id)
     _sync(client, [_change(server_id, updated_at=NEW, is_deleted=True,
                            deleted_at=NEW)])
@@ -230,7 +234,8 @@ def test_resurrect_needs_edit_newer_than_tombstone(client, db):
     # An older edit loses to the tombstone.
     out = _sync(client, [_change(server_id, updated_at=MID,
                                  title="Too Late")])
-    assert out["rejected"] == [{"id": server_id, "reason": "remote_newer"}]
+    assert out["rejected"] == [{"id": server_id, "reason": "对方更新",
+                                "code": "remote_newer"}]
     assert client.get("/subscriptions/").json() == []
     # A newer edit resurrects the row (tombstone cleared, feed re-added).
     out = _sync(client, [_change(server_id, updated_at=FUTURE, title="Back Again",
@@ -266,6 +271,7 @@ def test_one_bad_change_rejected_individually_rest_applied(client):
     assert out["applied"] == [CLIENT_A]
     assert len(out["rejected"]) == 1
     assert out["rejected"][0]["id"] == CLIENT_B
-    assert "fortnightly" in out["rejected"][0]["reason"]
+    assert out["rejected"][0]["reason"] == "更新频率无效"
+    assert out["rejected"][0]["code"] == "unknown_frequency"
     listed = client.get("/subscriptions/").json()
     assert [s["title"] for s in listed] == ["Good Feed"]

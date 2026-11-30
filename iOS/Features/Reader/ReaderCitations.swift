@@ -53,12 +53,11 @@ struct CitationItem: Decodable, Identifiable, Hashable {
 
     var doiURL: URL? {
         guard let doi, !doi.isEmpty else { return nil }
-        let encoded = doi.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? doi
-        return URL(string: "https://doi.org/\(encoded)")
+        return DOIURL.url(for: doi)
     }
 
     var linkURL: URL? {
-        if let url, !url.isEmpty, let link = URL(string: url) { return link }
+        if let url, !url.isEmpty, let link = SafeURL.url(from: url) { return link }
         return doiURL
     }
 
@@ -96,6 +95,31 @@ struct CitationListResponse: Decodable {
         reason = try container.decodeIfPresent(String.self, forKey: .reason)
         source = try container.decodeIfPresent(String.self, forKey: .source)
         fromCache = try container.decodeIfPresent(Bool.self, forKey: .fromCache) ?? false
+    }
+}
+
+/// 引用链的网络错误：状态码保留在 case 里，不吞成通用的
+/// `URLError(.badServerResponse)`（原先所有非 404 错误都丢状态码，
+/// 调用方只能给一句通用失败）。
+enum CitationError: Error, LocalizedError {
+    case invalidBackendURL
+    case notFound
+    case rateLimited
+    case timeout
+    case sourceUnavailable(Int)
+    case badStatus(Int)
+    case invalidResponse
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidBackendURL: return "后端地址无效，请在设置里检查。"
+        case .notFound: return "后端找不到这篇论文（404）。"
+        case .rateLimited: return "引用来源限流（429），请稍后重试。"
+        case .timeout: return "引用加载超时，请检查网络后重试。"
+        case .sourceUnavailable(let code): return "引用来源暂不可用（HTTP \(code)），请稍后重试。"
+        case .badStatus(let code): return "引用加载失败：后端返回 HTTP \(code)，请稍后重试。"
+        case .invalidResponse: return "引用加载失败：服务器返回了无法识别的内容，请稍后重试。"
+        }
     }
 }
 
@@ -153,13 +177,13 @@ struct PaperCitationsSection: View {
             case .idle:
                 Text("引用尚未加载。").font(.caption).foregroundStyle(.secondary)
             case .loading:
-                ProgressView("正在加载\(direction.label)…").font(.caption)
+                ProgressView("正在加载\(direction.label)中…").font(.caption)
             case .loaded(let response):
                 if response.status != "ok" {
                     // 后端明确说拿不到：原样显示中文原因，不装作“没有引用”。
-                    Text((response.reason ?? "").isEmpty
+                    Text((response.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                          ? "引用暂不可用，请稍后重试。"
-                         : response.reason!)
+                         : response.reason ?? "引用暂不可用，请稍后重试。")
                         .font(.caption).foregroundStyle(.secondary)
                     Button("重试") { Task { await load(direction: direction, force: true) } }
                         .buttonStyle(.bordered)
@@ -238,7 +262,7 @@ struct PaperCitationsSection: View {
                 openNotice = "库中暂无这篇，可点“打开原文”查看。"
             }
         } catch {
-            openNotice = "在库中查找失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)"
+            openNotice = "在库中查找失败：\(error.userFacingMessage)"
         }
     }
 
@@ -255,7 +279,7 @@ struct PaperCitationsSection: View {
             }
             states[direction] = .loaded(response)
         } catch {
-            states[direction] = .failed("引用加载失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)")
+            states[direction] = .failed("引用加载失败：\(error.userFacingMessage)")
         }
     }
 
@@ -263,29 +287,52 @@ struct PaperCitationsSection: View {
 
     private func fetchCitationList(direction: Direction) async throws -> CitationListResponse {
         guard let base = URL(string: backendBaseURL), base.scheme != nil else {
-            throw URLError(.badURL)
+            throw CitationError.invalidBackendURL
         }
-        // id 插原始值（不做百分号编码）：DOI 含斜杠，后端
-        // /{paper_id:path}/references 与 /cited_by 按原始 DOI 匹配。
-        let url = base.appendingPathComponent("/api/v1/papers/\(paper.id)/\(direction.path)")
+        // paper.id 可能是 DOI：按段编码（`?` `#` 也编码，斜杠保留），
+        // 不直接插原始值，不依赖后端 `:path` 兜底。
+        let encodedID = DOIURL.encodedPath(for: paper.id)
+        let url = base.appendingPathComponent("/api/v1/papers/\(encodedID)/\(direction.path)")
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 30
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        if http.statusCode == 404 { throw URLError(.resourceUnavailable) }
-        guard (200..<300).contains(http.statusCode) else {
-            throw URLError(.badServerResponse)
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch let urlError as URLError {
+            switch urlError.code {
+            case .timedOut: throw CitationError.timeout
+            default: throw CitationError.invalidResponse
+            }
         }
-        return try JSONDecoder().decode(CitationListResponse.self, from: data)
+        guard let http = response as? HTTPURLResponse else { throw CitationError.invalidResponse }
+        switch http.statusCode {
+        case 200..<300:
+            break
+        case 404:
+            throw CitationError.notFound
+        case 429:
+            throw CitationError.rateLimited
+        case 500...599:
+            throw CitationError.sourceUnavailable(http.statusCode)
+        default:
+            throw CitationError.badStatus(http.statusCode)
+        }
+        do {
+            return try JSONDecoder().decode(CitationListResponse.self, from: data)
+        } catch {
+            throw CitationError.invalidResponse
+        }
     }
 
     private func lookupPaperInLibrary(doi: String) async throws -> Paper? {
         guard let base = URL(string: backendBaseURL), base.scheme != nil else {
-            throw URLError(.badURL)
+            throw CitationError.invalidBackendURL
         }
-        let url = base.appendingPathComponent("/api/v1/papers/\(doi)")
+        // DOI 按段编码后拼路径（`DOIURL.encodedPath`），不插原始值，
+        // 不依赖后端 `:path` 兜底。
+        let url = base.appendingPathComponent("/api/v1/papers/\(DOIURL.encodedPath(for: doi))")
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 30

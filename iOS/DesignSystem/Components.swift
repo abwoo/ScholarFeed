@@ -2,12 +2,12 @@ import SwiftUI
 
 /// Shared paper rows and chips. No decorative text: every label carries data.
 ///
-/// Read state (2026-11-30, C group): `isRead` greys the row out —
-/// whole-row opacity 0.55 and the title weight drops from the default
-/// headline weight to light — so a read paper is distinguishable from
-/// an unread one at a glance. The data model is untouched: callers pass
-/// `AppState.isRead(paper)`, which reads the same set `recordRead`
-/// maintains for the unread counts.
+/// Read state (2026-11-30, C group; 2026-11-30 细节轮): `isRead`
+/// greys the row out — the title drops to `.secondary` (not just a
+/// whole-row opacity cut, which washes out in dark mode) and the
+/// whole-row opacity drops to 0.55. The data model is untouched:
+/// callers pass `AppState.isRead(paper)`, which reads the same set
+/// `recordRead` maintains for the unread counts.
 struct PaperRowView: View {
     var paper: Paper
     var isDeepDive: Bool = false
@@ -33,10 +33,10 @@ struct PaperRowView: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .top, spacing: 8) {
-                    Text(paper.title)
+                    Text(paper.title.isEmpty ? "标题未知" : paper.title)
                         .font(SFFont.paperTitle)
                         .fontWeight(isRead ? .light : .regular)
-                        .foregroundStyle(SFColor.text)
+                        .foregroundStyle(isRead ? Color.secondary : SFColor.text)
                         .lineLimit(3)
                     Spacer(minLength: 4)
                     if isSaved {
@@ -46,10 +46,13 @@ struct PaperRowView: View {
                     }
                 }
                 if isDeepDive { DeepDiveBadge() }
+                // Journal on its own line (max 2): a long journal name
+                // used to squeeze the date / OA out of the row. Date and
+                // OA live on the second line with the source name.
+                // 与 Reader 头部（PaperHeaderView）一致的兜底文案：
+                // 期刊 / 日期 / 作者缺失时显示“未知”，不留空白行。
+                Text(paper.journal ?? "期刊未知").font(SFFont.journal).lineLimit(2)
                 HStack(spacing: 6) {
-                    if let journal = paper.journal {
-                        Text(journal).font(SFFont.journal)
-                    }
                     // Source name (subscription title / feed name). Shown
                     // on its own only when it is not already the journal
                     // line above — RSS fills both from the same feed title.
@@ -57,7 +60,9 @@ struct PaperRowView: View {
                         Text(paper.source).font(.caption).foregroundStyle(.secondary)
                     }
                     if let date = paper.publishedAt {
-                        Text(date, style: .date).font(.caption).foregroundStyle(.secondary)
+                        Text(SFDateFormatting.dateString(date)).font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("日期未知").font(.caption).foregroundStyle(.secondary)
                     }
                     if paper.openAccess {
                         Text("OA").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -69,9 +74,8 @@ struct PaperRowView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
-                if !paper.authorSummary.isEmpty {
-                    Text(paper.authorSummary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
+                Text(paper.authorSummary.isEmpty ? "作者未知" : paper.authorSummary)
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 if !paper.keywords.isEmpty {
                     KeywordChipRow(keywords: Array(paper.keywords.prefix(3)))
                 }

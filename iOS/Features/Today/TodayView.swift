@@ -20,6 +20,12 @@ struct TodayView: View {
     /// (`selectedPaper` returns to nil), the list scrolls back to this
     /// row instead of jumping to the top.
     @State private var lastOpenedPaperID: String?
+    /// First auto-refresh loading state: the on-appear pull used to
+    /// leave the empty state ("暂无今日论文") on screen with no sign
+    /// anything was happening. While it runs, show a progress row
+    /// instead — worded differently from the pull copy so the two
+    /// states are distinguishable.
+    @State private var isAutoRefreshing = false
 
     private var digest: DailyDigest {
         DailyDigest(
@@ -33,7 +39,10 @@ struct TodayView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if appState.todayPapers.isEmpty {
+                if appState.todayPapers.isEmpty, isAutoRefreshing {
+                    ProgressView("正在同步今日论文…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if appState.todayPapers.isEmpty {
                 ContentUnavailableView {
                     Label("暂无今日论文", systemImage: "doc.text.magnifyingglass")
                 } description: {
@@ -87,7 +96,7 @@ struct TodayView: View {
                             .background(SFColor.tertiaryBackground, in: RoundedRectangle(cornerRadius: 12))
                         }
                         SectionHeaderView(
-                            title: "Today",
+                            title: "今日",
                             subtitle: todaySubtitle
                         )
                         ReadLaterTodayEntryRow()
@@ -148,16 +157,16 @@ struct TodayView: View {
             }
             }
         }
-            .navigationTitle("Today")
+            .navigationTitle("今日")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { appState.isShowingAddFeed = true } label: {
-                        Label("Add Feed", systemImage: "plus")
+                        Label("添加订阅", systemImage: "plus")
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { isShowingSettings = true } label: {
-                        Label("Settings", systemImage: "gearshape")
+                        Label("设置", systemImage: "gearshape")
                     }
                 }
             }
@@ -170,20 +179,19 @@ struct TodayView: View {
                 // user who had just subscribed still saw "暂无今日论文".
                 // Throttled inside refreshToday (5 min, skipped while empty).
                 if appState.todayPapers.isEmpty {
+                    isAutoRefreshing = true
                     await appState.refreshToday()
+                    isAutoRefreshing = false
                 }
             }
         }
     }
 
     private var todaySubtitle: String {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .long
-        formatter.locale = Locale(identifier: "zh_CN")
         let count = digest.papers.count
-        let base = "\(formatter.string(from: digest.date)) · \(count) 篇"
+        let base = "\(SFDateFormatting.dateString(digest.date)) · \(count) 篇"
         if appState.hasRealData, let last = appState.lastRefreshDate {
-            return base + " · 更新于 \(last.formatted(date: .omitted, time: .shortened))"
+            return base + " · 更新于 \(SFDateFormatting.relativeTimestamp(last))"
         }
         return base
     }

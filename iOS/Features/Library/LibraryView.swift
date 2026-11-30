@@ -35,6 +35,15 @@ struct LibraryView: View {
     var body: some View {
         NavigationStack {
             List {
+                if readLaterQueue.isEmpty && appState.savedPapers.isEmpty
+                    && downloadedPapers.isEmpty && topTags.isEmpty
+                    && appState.readingHistory.isEmpty {
+                    Section {
+                        Text("这里还是空的：去 Today 看论文，点书签收藏、点下载离线读，收藏和记录都会出现在这里。")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Section("稍后读") {
                     NavigationLink {
                         ReadLaterView()
@@ -74,11 +83,11 @@ struct LibraryView: View {
                     NavigationLink {
                         ZoteroSyncView()
                     } label: {
-                        LibraryEntryRow(title: "Zotero 同步", systemImage: "arrow.left.arrow.right", count: 0)
+                        LibraryEntryRow(title: "Zotero 同步", systemImage: "arrow.left.arrow.right", count: 0) // 计数 0 即隐藏：Library 层没有 Zotero 同步计数来源，不编一个数。
                     }
                 }
             }
-            .navigationTitle("Library")
+            .navigationTitle("文库")
             .onAppear { rescanDownloads() }
         }
     }
@@ -100,8 +109,11 @@ private struct LibraryEntryRow: View {
         HStack {
             Label(title, systemImage: systemImage)
             Spacer()
-            Text("\(count)")
-                .foregroundStyle(.secondary)
+            // 计数为 0 时不显示数字（与未读数角标一致）。
+            if count > 0 {
+                Text("\(count)")
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }
@@ -305,7 +317,7 @@ private struct SavedPapersListView: View {
                 }
             }
         }
-        .navigationTitle("收藏")
+        .navigationTitle("收藏的论文")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(isSelecting ? "取消" : "选择") {
@@ -351,6 +363,7 @@ private struct DownloadedPapersListView: View {
     @Environment(AppState.self) private var appState
     @State private var scannedIDs: Set<String> = []
     @State private var orphanCount = 0
+    @State private var paperPendingDeleteFile: Paper?
 
     private var downloaded: [Paper] {
         searchCorpus(from: appState).filter { scannedIDs.contains($0.id) }
@@ -369,8 +382,7 @@ private struct DownloadedPapersListView: View {
                 }
             } else {
                 PaperListView(papers: downloaded) { paper in
-                    LibraryOfflineScan.deleteDownloadedPDF(for: paper, appState: appState)
-                    rescan()
+                    paperPendingDeleteFile = paper
                 }
                 if orphanCount > 0 {
                     Text("另有 \(orphanCount) 个已下载文件无对应论文，未列出。")
@@ -381,6 +393,19 @@ private struct DownloadedPapersListView: View {
         }
         .navigationTitle("离线 PDF")
         .onAppear { rescan() }
+        .confirmationDialog("删除已下载的 PDF？", isPresented: Binding(
+            get: { paperPendingDeleteFile != nil },
+            set: { if !$0 { paperPendingDeleteFile = nil } }
+        ), presenting: paperPendingDeleteFile) { paper in
+            Button("删除文件", role: .destructive) {
+                LibraryOfflineScan.deleteDownloadedPDF(for: paper, appState: appState)
+                rescan()
+                paperPendingDeleteFile = nil
+            }
+            Button("取消", role: .cancel) { paperPendingDeleteFile = nil }
+        } message: { paper in
+            Text("只删本机下载的“\(paper.title)”PDF 文件，不删收藏，之后可重新下载。")
+        }
     }
 
     private func rescan() {
@@ -394,6 +419,7 @@ private struct TagListView: View {
     @Environment(AppState.self) private var appState
     @State private var renamingTag: String?
     @State private var renameText = ""
+    @State private var tagPendingDelete: String?
 
     private var topTags: [(tag: String, count: Int)] {
         LibraryTagHelpers.topTags(in: appState.savedPapers)
@@ -431,13 +457,26 @@ private struct TagListView: View {
                     }
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button("删除标签", role: .destructive) {
-                            LibraryTagHelpers.deleteTag(item.tag, in: appState)
+                            tagPendingDelete = item.tag
                         }
                     }
                 }
             }
         }
         .navigationTitle("标签")
+        .confirmationDialog("删除标签？", isPresented: Binding(
+            get: { tagPendingDelete != nil },
+            set: { if !$0 { tagPendingDelete = nil } }
+        ), presenting: tagPendingDelete) { tag in
+            Button("删除标签", role: .destructive) {
+                LibraryTagHelpers.deleteTag(tag, in: appState)
+                tagPendingDelete = nil
+            }
+            Button("取消", role: .cancel) { tagPendingDelete = nil }
+        } message: { tag in
+            let count = appState.savedPapers.filter { $0.keywords.contains(tag) }.count
+            Text("“\(tag)”下有 \(count) 篇论文。删除标签只去掉这些论文上的这个关键词，不删除论文。")
+        }
         .alert("重命名标签", isPresented: Binding(
             get: { renamingTag != nil },
             set: { if !$0 { renamingTag = nil } }
@@ -525,7 +564,7 @@ private struct ReadingHistoryListView: View {
                         Button { appState.selectedPaper = paper } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(entry.title).lineLimit(2)
-                                Text(entry.readAt, style: .date)
+                                Text(SFDateFormatting.dateString(entry.readAt))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -534,7 +573,7 @@ private struct ReadingHistoryListView: View {
                     } else {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(entry.title).lineLimit(2)
-                            Text(entry.readAt, style: .date)
+                            Text(SFDateFormatting.dateString(entry.readAt))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

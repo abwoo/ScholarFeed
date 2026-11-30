@@ -34,6 +34,41 @@ from models import PDFAsset
 DEFAULT_MAX_BYTES = 50 * 1024 * 1024  # 50 MiB: papers are a few MiB; anything bigger is a mistake
 DOWNLOAD_TIMEOUT = 60.0
 
+# Total on-disk PDF cache quota (default 500 MiB, env
+# SCHOLARFEED_PDF_CACHE_MAX_MB). Oldest files are evicted first (LRU
+# by mtime) when a new download pushes the directory over quota.
+PDF_CACHE_MAX_MB_ENV_VAR = "SCHOLARFEED_PDF_CACHE_MAX_MB"
+DEFAULT_PDF_CACHE_MAX_BYTES = 500 * 1024 * 1024
+
+
+def pdf_cache_max_bytes() -> int:
+    try:
+        return max(1, int(os.environ.get(PDF_CACHE_MAX_MB_ENV_VAR, "")
+                          or DEFAULT_PDF_CACHE_MAX_BYTES // (1024 * 1024))) * 1024 * 1024
+    except ValueError:
+        return DEFAULT_PDF_CACHE_MAX_BYTES
+
+
+def _enforce_pdf_cache_quota(dest_dir: Path, keep: Path | None = None,
+                             max_bytes: int | None = None) -> None:
+    """Evict oldest cached PDFs until the directory fits the quota.
+    ``keep`` (the file just written) is never evicted."""
+    limit = max_bytes if max_bytes is not None else pdf_cache_max_bytes()
+    files = sorted((p for p in dest_dir.glob("*.pdf") if p.is_file()),
+                   key=lambda p: p.stat().st_mtime)
+    total = sum(p.stat().st_size for p in files)
+    for p in files:
+        if total <= limit:
+            break
+        if keep is not None and p.resolve() == keep.resolve():
+            continue
+        try:
+            size = p.stat().st_size
+            p.unlink()
+            total -= size
+        except OSError:
+            continue
+
 _PDF_MAGIC = b"%PDF-"
 _EOF_MARKER = b"%%EOF"
 
@@ -210,6 +245,7 @@ def download_pdf(url: str, dest_dir: str | Path, *, max_bytes: int = DEFAULT_MAX
     tmp = dest.with_suffix(".pdf.tmp")
     tmp.write_bytes(data)
     tmp.replace(dest)
+    _enforce_pdf_cache_quota(dest_dir, keep=dest)
     return dest, False
 
 
@@ -217,10 +253,18 @@ def record_pdf_asset(session, paper_id: int, storage_key: str,
                      source: str, size_bytes: int | None) -> PDFAsset:
     """Persist one PDFAsset row for a downloaded PDF. ``source`` names the
     open-access origin (e.g. ``"arxiv"``); ``storage_key`` is the cache
-    filename. Returns the row."""
-    row = PDFAsset(paper_id=paper_id, storage_key=storage_key,
-                   source=source, size_bytes=size_bytes)
-    session.add(row)
+    filename. Upsert on (paper_id, storage_key): re-recording the same
+    file updates the row instead of minting a duplicate."""
+    row = (session.query(PDFAsset)
+           .filter(PDFAsset.paper_id == paper_id,
+                   PDFAsset.storage_key == storage_key).first())
+    if row is None:
+        row = PDFAsset(paper_id=paper_id, storage_key=storage_key,
+                       source=source, size_bytes=size_bytes)
+        session.add(row)
+    else:
+        row.source = source
+        row.size_bytes = size_bytes
     session.commit()
     session.refresh(row)
     return row
