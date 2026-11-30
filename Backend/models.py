@@ -176,6 +176,21 @@ class Subscription(Base, TimestampMixin):
     website_url: Mapped[str | None] = mapped_column(String(1000))  # OPML htmlUrl
     update_frequency: Mapped[str] = mapped_column(String(32), default="daily")
     last_checked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    # Sync (2026-11-30, C group): the iOS client's UUID for this
+    # subscription, stored verbatim. The backend's own stable id stays
+    # uuid5(db id) (see subscription_uuid); client_uuid is the extra key
+    # that lets a sync change find its row even though the iOS id was
+    # minted on the device (a random UUID, not derivable from the db id).
+    # NULL for rows created before sync existed (OPML import, POST /);
+    # those resolve by the uuid5(db id) fallback instead.
+    client_uuid: Mapped[str | None] = mapped_column(String(36))
+    # Sync tombstone (2026-11-30, C group): soft delete. A deleted
+    # subscription keeps its row with deleted_at set (and enabled=False)
+    # so other devices learn the deletion on their next sync; its sources
+    # are removed at delete time. GET /subscriptions/ and GET /feeds/
+    # never list tombstoned rows. NULL means "not deleted".
+    deleted_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (UniqueConstraint("user_id", "client_uuid"),)
     user: Mapped["User"] = relationship(back_populates="subscriptions")
     sources: Mapped[list["SubscriptionSource"]] = relationship(back_populates="subscription", cascade="all, delete-orphan")
 

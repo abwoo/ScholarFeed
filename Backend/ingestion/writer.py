@@ -16,7 +16,7 @@ commits once at the end of :func:`ingest_items`.
 from __future__ import annotations
 
 from adapters.base import RawItem
-from deduplication.dedup import is_duplicate, link_versions
+from deduplication.dedup import dedup_scan_pool, is_duplicate, link_versions
 from enrichment.enrich import enrich_paper_dict
 from models import Paper, PaperAuthor, PaperStatus, PaperVersion
 from normalization.normalize import normalize
@@ -42,13 +42,17 @@ def _find_title_match(db, d: dict) -> tuple[Paper | None, str, bool]:
     is_duplicate means a reworded duplicate: the caller returns the
     existing row as a duplicate instead of inserting.
 
-    The pool is the 500 most recently stored papers: title similarity
-    needs a scan, and this reader's library is personal-scale. A paper
-    older than the pool can slip through as a second row — DOI exact
-    dedup above still catches the common case, and the pool bound keeps
-    every ingest O(500) instead of O(library).
+    The pool is the `dedup_scan_pool()` most recently stored papers
+    (default 2000, configurable via the DEDUP_SCAN_POOL environment
+    variable): title similarity needs a scan, and this reader's library
+    is personal-scale. A paper older than the pool can slip through as
+    a second row when it has no DOI/PMID/arXiv ID to match on — DOI
+    exact dedup above still catches the common case, and the pool bound
+    keeps every ingest O(pool) instead of O(library). Raising the pool
+    costs one wider indexed query per ingest; it does not make coverage
+    total, so do not claim it does.
     """
-    pool = (db.query(Paper).order_by(Paper.id.desc()).limit(500).all())
+    pool = (db.query(Paper).order_by(Paper.id.desc()).limit(dedup_scan_pool()).all())
     version_pair: Paper | None = None
     for existing in pool:
         dup, reason = is_duplicate(d, _existing_as_dict(existing))

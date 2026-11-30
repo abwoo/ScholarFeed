@@ -15,6 +15,11 @@ struct TodayView: View {
     /// new refresh re-arms it so a fresh failure is not hidden by an
     /// old dismissal.
     @State private var isFailureBannerDismissed = false
+    /// Scroll restore (2026-11-30, C group): the id of the last paper
+    /// opened in the Reader. When the Reader sheet dismisses
+    /// (`selectedPaper` returns to nil), the list scrolls back to this
+    /// row instead of jumping to the top.
+    @State private var lastOpenedPaperID: String?
 
     private var digest: DailyDigest {
         DailyDigest(
@@ -51,8 +56,9 @@ struct TodayView: View {
                     }
                 }
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: SFSpacing.sectionGap) {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: SFSpacing.sectionGap) {
                         // Partial failure, non-empty state: refreshToday
                         // only leaves `lastRefreshError` set while papers
                         // are showing when some sources failed (it is
@@ -89,10 +95,14 @@ struct TodayView: View {
                                 Text("值得精读")
                                     .font(.headline)
                                 ForEach(digest.deepDivePapers) { paper in
-                                    Button { appState.selectedPaper = paper } label: {
-                                        PaperRowView(paper: paper, isDeepDive: true, isSaved: appState.isSaved(paper))
+                                    Button {
+                                        lastOpenedPaperID = paper.id
+                                        appState.selectedPaper = paper
+                                    } label: {
+                                        PaperRowView(paper: paper, isDeepDive: true, isSaved: appState.isSaved(paper), isRead: appState.isRead(paper))
                                     }
                                     .buttonStyle(.plain)
+                                    .id(paper.id)
                                 }
                             }
                         }
@@ -101,10 +111,14 @@ struct TodayView: View {
                                 Text("其余")
                                     .font(.headline)
                                 ForEach(digest.remainingPapers) { paper in
-                                    Button { appState.selectedPaper = paper } label: {
-                                        PaperRowView(paper: paper, isSaved: appState.isSaved(paper))
+                                    Button {
+                                        lastOpenedPaperID = paper.id
+                                        appState.selectedPaper = paper
+                                    } label: {
+                                        PaperRowView(paper: paper, isSaved: appState.isSaved(paper), isRead: appState.isRead(paper))
                                     }
                                     .buttonStyle(.plain)
+                                    .id(paper.id)
                                 }
                             }
                         }
@@ -119,8 +133,20 @@ struct TodayView: View {
                     // failure sets a new one) re-arms the banner.
                     isFailureBannerDismissed = false
                 }
+                .onChange(of: appState.selectedPaper) { _, newValue in
+                    // Reader dismissed: scroll back to the paper that
+                    // was opened instead of landing at the top. No
+                    // animation: the list was already there underneath
+                    // the sheet, so this is a restore, not a jump.
+                    // No-op when the row is gone (list refreshed
+                    // while reading) — scrollTo a missing id does
+                    // nothing.
+                    guard newValue == nil, let id = lastOpenedPaperID else { return }
+                    proxy.scrollTo(id, anchor: .top)
                 }
             }
+            }
+        }
             .navigationTitle("Today")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

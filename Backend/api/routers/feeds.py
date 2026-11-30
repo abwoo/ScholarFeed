@@ -43,7 +43,8 @@ def list_feeds(user_id: int = 1, db: Session = Depends(get_db)):
     Subscription's name/kind/enabled. Empty only when the user has none."""
     rows = (db.query(SubscriptionSource, Subscription)
             .join(Subscription, SubscriptionSource.subscription_id == Subscription.id)
-            .filter(Subscription.user_id == user_id)
+            .filter(Subscription.user_id == user_id,
+                    Subscription.deleted_at.is_(None))
             .order_by(SubscriptionSource.id).all())
     return {"feeds": [_source_to_dict(src, sub) for src, sub in rows]}
 
@@ -63,7 +64,8 @@ def list_collections(user_id: int = 1, db: Session = Depends(get_db)):
               .order_by(StoredCollection.sort_order, StoredCollection.id).all())
     sources = (db.query(SubscriptionSource)
                .join(Subscription, SubscriptionSource.subscription_id == Subscription.id)
-               .filter(Subscription.user_id == user_id).all())
+               .filter(Subscription.user_id == user_id,
+                       Subscription.deleted_at.is_(None)).all())
     by_category: dict[str, list[str]] = {}
     for src in sources:
         by_category.setdefault(src.category or "", []).append(

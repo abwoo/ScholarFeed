@@ -95,9 +95,32 @@
 - 订阅字段持久化：`Subscription` 新增 `website_url`、`update_frequency`（默认 `daily`）、`last_checked_at` 三列；`subscription_to_dict` 返回 `websiteURL`、`updateFrequency`、`lastCheckedAt`、`unreadCount`（另有 snake_case 别名）。OPML 导入把 `htmlUrl` 存进 `websiteURL`，导出写回真实值。`lastCheckedAt` 由 `poll_tier1` 轮询后更新。`updateFrequency` 存小写 slug（`hourly` / `daily` / `alternate_days` / `weekly` / `manual`），与 iOS `UpdateFrequency` 的首字母大写 raw value（`"Daily"` 等）拼写不同，iOS 侧解码映射留给 iOS 组。
 - 订阅修改接口：新增 `PATCH /subscriptions/{id}`（改名、改分类、改 `websiteURL`、改频率、启用/暂停；分类改的是该订阅全部来源行的 `category`，因 `Subscription` 本身无分类列；非法频率 400，未知订阅 404）。`POST /subscriptions/` 接受 `feedURL` 参数并同时建 `SubscriptionSource` 行（此前只建 `Subscription` 行、挂不上 feed URL），另接受 `websiteURL` / `updateFrequency`。
 - 健康检查定时：celery beat 新增 `feed-health-6h`（每 6 小时跑 `scheduler.tasks.check_all_feed_health`，逐个检查用户已启用的订阅源，结果写 `FeedHealth`），已有 `daily-digest-0830` 与 `poll-tier1-hourly` 两项未动；新增手动触发端点 `POST /health/feeds/check`（同步跑同一任务，无订阅时 `checked` 为 0）。
-- 标题相似度去重接线：`deduplication/dedup.py` 的 `title_similarity` / `is_duplicate` / `link_versions` 已接进 `ingestion/writer.py` 的 `store_paper`（DOI 精确去重之后）：改写型重复按已有行返回、不重复入库；预印本/正式版配对各存一行并双向写 `PaperVersion` 关联、绝不合并；DOI 不同的两篇即使标题相似也不合并（已有防护分支保留）。扫描池为最近入库的 500 篇，超池旧文仍由 DOI 去重兜底。
+- 标题相似度去重接线：`deduplication/dedup.py` 的 `title_similarity` / `is_duplicate` / `link_versions` 已接进 `ingestion/writer.py` 的 `store_paper`（DOI 精确去重之后）：改写型重复按已有行返回、不重复入库；预印本/正式版配对各存一行并双向写 `PaperVersion` 关联、绝不合并；DOI 不同的两篇即使标题相似也不合并（已有防护分支保留）。扫描池为最近入库的 2000 篇（2026-11-30 D 组由 500 扩大，环境变量 `DEDUP_SCAN_POOL` 可配，见 §4e），超池旧文仍由 DOI 去重兜底。
 - 日报窗口外回退已删：`generate_daily_digest` 窗口内无新文时出空日报（body 明确写“今日暂无新论文”，`paper_count` 0），不再拿库里旧文填充冒充今日日报。
 - `digests.py` 里“日报任务仍未接线”的过期 docstring 已改掉（任务自 A 组起就是接线的）；`poll_tier1` / `poll_tier2` 的 enrich `mailto` 现从环境变量 `SCHOLARFEED_CONTACT_EMAIL`（优先）或旧的 `CROSSREF_MAILTO` 取，两者都空时传空串走匿名池，不编造邮箱。`Infrastructure/.env.example` 已由协调人补上 `SCHOLARFEED_CONTACT_EMAIL` 一行。
+
+## 4e. D 组已修（2026-11-30，后台刷新 + 字体/外观 + 去重池 + 迁移安全）
+
+iOS 只做静态检查（括号平衡 + 引用核对；本机无 Xcode，未编译），需用户在 Mac 上重新编译 + 真机复核；后端测试见 `Backend/tests/test_dedup_pool.py`，新增 6 个。独立检查轮（2026-11-30，见 §4f）重跑：`test_sync.py` 12 个全过，全量 **273 passed**，此前这里写的“269 passed + 1 failed（`test_resurrect_needs_edit_newer_than_tombstone`）”已过期——该失败在并行组合并后已不存在。
+
+- iOS 后台刷新（BGTask）：`iOS/App/ScholarFeedApp.swift` 注册 `BGAppRefreshTask`（identifier `com.abwoo.scholarfeed.refresh`），`iOS/Resources/Info.plist` 配 `UIBackgroundModes` 的 `fetch` 与 `BGTaskSchedulerPermittedIdentifiers`（同一 identifier）。行为：每次任务先预约下一轮（最早 1 小时后，实际执行时间由系统按电量/使用习惯/联网决定，1 小时只是请求、不是保证）；任务只在有网时跑（`NWPathMonitor` 一次性判断，不发探测请求），无订阅时直接完成、不拉取、不编数据；拉取复用 `AppState.refreshToday()` 的正常规则（手动更新频率的订阅在自动刷新时跳过、后端优先失败回退本地 RSS、只有真正新增的论文才计未读；5 分钟节流也在函数里，但后台用的是全新 AppState，`lastRefreshDate` 未持久化、每次都是 nil，所以节流在后台实例上基本不触发，后台刷新不会因此被跳过）；失败不扰民——不弹错误、不发通知、不改角标，原因只写进内存的 `lastRefreshError`，用户下次打开 Today 的空状态里才看到；任务恰好完成一次（过期与正常完成竞态由锁保护的 `BackgroundTaskCompletion` 保证）。§7b 的“iOS 后台刷新未加”一项已移出。仍不是实时的：系统可能数小时不派任务，后端 Celery beat 仍是日报的主力，BGTask 只是 iOS 端的补充。
+- 字体/夜间模式应用内控制：新建 `iOS/Features/Settings/AppearanceSettingsView.swift`（字体小/标准/大三档，外观跟随系统/浅色/深色三档，改完立即生效，`@AppStorage` 持久化，键 `scholarfeed.fontSize` / `scholarfeed.appearance`，另有预览区与恢复默认按钮）；`ScholarFeedApp.swift` 在场景根应用 `.preferredColorScheme` 与 `.dynamicTypeSize`（小→`.medium`、标准→`.large`、大→`.xLarge`；标准即系统默认）。字号是系统动态字号基础上的相对缩放（小 0.85、标准 1.0、大 1.15），不替代系统的无障碍大字号。`SettingsView.swift` 本组未改（协调人统一合并）：在其中加以下 3 行即接入入口——
+  ```swift
+  Section("外观") {
+      NavigationLink("字体与外观") { AppearanceSettingsView() }
+  }
+  ```
+  §7b 的“字体/夜间模式无应用内控制”一项已移出。选项枚举与键定义在 `iOS/Core/AppearanceOptions.swift`（纯 Foundation，可进测试包），`iOS/Tests/AppearanceOptionsTests.swift` 新增 9 个测试（字号倍率顺序、标准为 1.0、外观映射、键名钉死等）。
+- 标题相似度去重扫描池：默认由 500 扩大到 2000（`Backend/deduplication/dedup.py` 的 `DEFAULT_DEDUP_SCAN_POOL`），`ingestion/writer.py` 的 `_find_title_match` 改读 `dedup_scan_pool()`；部署方不用改代码，设环境变量即可配，如 `DEDUP_SCAN_POOL=5000`，非法值（非数字、≤ 0）回落默认、不 crash 入库。`Backend/api/config.py` 未动（别组文件），环境变量直接在去重模块读。DOI / PMID / arXiv ID 精确去重是独立的无界数据库查询，不受池限制，超池旧文仍由它兜底。诚实局限（未修、不要假装全覆盖）：无任何标识符的改写型重复一旦旧过池子仍会漏网存成第二行，调大池子只移动边界；`test_dedup_pool.py` 有一个测试专门把这一漏网行为钉死（池子为 3 时，池外改写重复入库为新行），防止将来有人误以为已全覆盖。§7b 的“扫描池上限最近 500 篇”一项已移出。
+- SwiftData 新列轻量迁移安全：`ScholarFeedApp.swift` 不再用 `.modelContainer(for:)` 隐式建库，改为迁移安全工厂 `makeModelContainer()`：启动时先备份（`default.store` 及 `-shm` / `-wal` 存在即拷进 `Application Support/ScholarFeedStoreBackups/ScholarFeedStoreBackup-<UTC 时间戳>/`，同秒二次备份加 `-2`、`-3` 后缀、永不覆盖旧备份），再尝试打开（轻量迁移在此步发生），失败时不删库、不静默清空——原库文件原样留在磁盘，本次启动用内存容器打开（订阅与收藏不显示），并弹中文提示说明旧数据已保留、重启会再次尝试升级、请勿卸载 App（卸载会删掉旧库）。备份是尽力而为（拷失败不阻塞启动）；`try!` 只用于内存容器（无 I/O、实践中不会失败）。§7b 的迁移相关条目改为：保护逻辑已入代码，但仍需真机冷启动确认（步骤见下）。
+- 迁移回归测试：能加的已加——`iOS/Tests/AppearanceOptionsTests.swift` 的 `StoreBackupTests`（3 个）覆盖备份命名规则（固定前缀、UTC 时间戳格式、不同秒名字不同、三个 store 文件全在列），这是“二次备份永不覆盖首次”这一条绝不能回归的规则。不能加的：真正的 ModelContainer 迁移测试加不进 `ScholarFeedTests.swift`——该测试包只编译 `Core/`（见 `iOS/project.yml`），`Stored*` 模型与 `ScholarFeedApp` 都在 app target 里，测试包里没有它们；要测真实迁移需在 Mac 上另建 host-app 测试 target（改 `project.yml`），超出本轮静态检查范围。真机冷启动确认步骤（用户在 Mac 上做）：1. 先装旧版 App（装有 2026-11-30 日常审计轮之前的数据，即 `StoredSubscription` 只有 5 列之前的库），导入一个 OPML、标几篇已读、确认订阅与未读数都在；2. 不卸载，直接覆盖安装新版；3. 冷启动一次，确认订阅/分类/未读数/收藏/已读状态全在、未丢库；4. 再查 `Application Support/ScholarFeedStoreBackups/` 下多了一个时间戳备份目录；5. 若启动弹“数据库升级失败”，不要卸载、不要删 App，按提示重启一次再看，旧库仍在原位。
+
+## 4f. 独立检查轮已修（2026-11-30，全新一组复查 A/B/C/D，逐项读代码 + 跑测试）
+
+- 后端插件“断开”不断开（真 bug，已修）：`Backend/plugins/store.py` 的 `set_key()` 把粘贴的 Key 镜像进 `os.environ` 供适配器读取，但 `clear_key()` 只删 `_KEY_STORE`、不动镜像，`has_key()` 仍从环境变量读到 Key，`POST /plugins/{id}/disconnect` 后卡片仍显示“已连接”、适配器仍能拿到 Key。复现：无部署方环境变量时粘贴 Key → 断开 → `GET /plugins/exa` 仍 `connected: true`，`EXA_API_KEY` 仍在 `os.environ` 里。根因是断开时分不清“部署方设的变量”和“粘贴镜像的变量”。修法：`set_key()` 记录镜像前原值（`_MIRRORED_ENV`，无原值记 None），`clear_key()` 按记录恢复（有原值恢复原值、无原值删变量），`remove_plugin()` 与 `reset_plugin_store()` 同样清理镜像。`Backend/tests/test_plugins.py` 新增 2 个回归测试：无部署方变量时粘贴→断开→真正未连接且环境变量已清；覆盖部署方 Key 后断开恢复部署方原值（不断部署方的连接）。此前已有的 `test_disconnect_forgets_pasted_key` 没覆盖这条路径（它先设了部署方变量、断开后仍连通是预期行为，又直接调 `store.clear_key` 而非走端点），所以 bug 漏网。
+- `iOS/project.yml` 与已提交 `project.pbxproj` 漂移（真问题，已修）：Tests target 在 project.yml 里整包编 `Core/`、无任何排除，而 pbxproj 的 Tests Sources 阶段只编其中 9 个文件，刻意排除了 `AIConfig.swift` / `AIClient.swift` / `PluginRegistry.swift`。`AIConfig.swift` 引用 `KeychainHelper`（在 Persistence，不在 Tests target 里），`AIClient.swift` 依赖它——下次 `xcodegen generate` 会把两者加进测试包，测试包编译失败。修法：project.yml 的 Tests target 加 excludes（上述三文件）；Widgets 与 ShareExtension 的 excludes 也补上 `PluginRegistry.swift`，与 pbxproj 一致（扩展从不用插件，且 `Plugins.json` 不在扩展包内）。本机无 Xcode、未装 xcodegen，未能实际跑一次生成验证，只核对了 YAML 可解析与排除列表。
+- `Infrastructure/.env.example` 缺插件 Key 占位（小缺口，已修）：文档要求部署方用环境变量设 `EXA_API_KEY` / `ZOTERO_API_KEY`，但 `.env.example` 只列了其他 Key，未列这两项。补空占位行（无真实值）+ `ZOTERO_USER_ID`。
+- 文档过期项已同步修正：§7b 的“订阅库未实时同步（iOS 没有调用方）”与“返回滚动位置无显式保持代码”两条已移出本节——同步已有完整调用链（`POST /subscriptions/sync`，`AppState.syncSubscriptionsIfConfigured` 启动与每次刷新时跑，`Store.pushLocalChanges` / `pullRemoteChanges` / `syncSubscriptions`，`APIClient.syncSubscriptions`；见 `Documentation/sync.md`），滚动恢复已有显式代码（Today 与订阅详情页用 `lastOpenedPaperID` + `ScrollViewReader.scrollTo`，读完返回回到刚打开的那篇）。诚实范围：同步是启动/刷新时拉取合并，不是实时推送；同一 feed 在两端各建一份时不按 URL 合并（见 sync.md §7）；Library / Search / Feeds 列表仍靠 SwiftUI 默认保留，未加显式恢复。
 
 ## 7. 日常 RSS 对照审计（2026-11-30，4 组并行只读审计 + 4 组并行修复）
 
@@ -133,12 +156,9 @@
 
 ### 7b. 审计后仍未修（诚实列出）
 
-- iOS 与后端订阅库仍未实时同步：iOS 的增删改、暂停、分类、OPML 导入只写本地 SwiftData；后端有 `POST/PATCH/DELETE` 接口与 `fetchSubscriptions`，但 iOS 没有调用方。接通同步需先定同步方向（以哪端为准、冲突怎么合），不是本轮修掉的。
-- 字体/夜间模式无应用内控制：系统深色 + 动态字体已自动跟随，满足基础需求；应用内字号调节、夜间开关属于加分项，未加。
-- 返回后滚动位置无显式保持代码：依赖 SwiftUI 默认视图保留，未加 `scrollPosition` 显式保存。
-- 标题相似度去重扫描池上限最近 500 篇：超池的旧改写型重复可能漏网，DOI 去重仍兜底。
-- iOS 后台刷新（BGTask）未加：后台刷新只靠后端 Celery beat；iOS 端无 `BGAppRefresh`。
-- 本轮所有 iOS 改动只做静态检查（括号平衡 + 引用核对，`ScholarFeedTests.swift` 一处括号计数为检查脚本的字符串误判、该文件未改动），需用户在 Mac 上重新编译 + 真机复核；SwiftData 新增列的轻量迁移需在装有旧版数据的真机/模拟器上冷启动一次确认不丢库。
+- （已从本节移出，见 §4f：订阅同步已有完整调用链——同步是启动/刷新时拉取合并，不是实时推送；返回滚动位置在 Today 与订阅详情页已有显式恢复代码。）
+- （已从本节移出，见 §4e：字体/夜间模式应用内控制、标题相似度去重扫描池上限、iOS 后台刷新 BGTask——三项均已修。）
+- 本轮所有 iOS 改动只做静态检查（括号平衡 + 引用核对），需用户在 Mac 上重新编译 + 真机复核；SwiftData 轻量迁移的保护逻辑已入代码（先备份、失败保留旧库、内存容器 + 提示，见 §4e），但仍需在装有旧版数据的真机/模拟器上按 §4e 的冷启动步骤确认一次不丢库。
 
 ## 5. 抽测中发现的真实问题
 

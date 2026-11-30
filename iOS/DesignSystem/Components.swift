@@ -1,11 +1,18 @@
 import SwiftUI
 
 /// Shared paper rows and chips. No decorative text: every label carries data.
-
+///
+/// Read state (2026-11-30, C group): `isRead` greys the row out —
+/// whole-row opacity 0.55 and the title weight drops from the default
+/// headline weight to light — so a read paper is distinguishable from
+/// an unread one at a glance. The data model is untouched: callers pass
+/// `AppState.isRead(paper)`, which reads the same set `recordRead`
+/// maintains for the unread counts.
 struct PaperRowView: View {
     var paper: Paper
     var isDeepDive: Bool = false
     var isSaved: Bool = false
+    var isRead: Bool = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -28,6 +35,7 @@ struct PaperRowView: View {
                 HStack(alignment: .top, spacing: 8) {
                     Text(paper.title)
                         .font(SFFont.paperTitle)
+                        .fontWeight(isRead ? .light : .regular)
                         .foregroundStyle(SFColor.text)
                         .lineLimit(3)
                     Spacer(minLength: 4)
@@ -71,6 +79,7 @@ struct PaperRowView: View {
         }
         .padding(SFSpacing.cardPadding)
         .glassCard()
+        .opacity(isRead ? 0.55 : 1.0)
     }
 }
 

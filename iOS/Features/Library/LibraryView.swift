@@ -211,7 +211,7 @@ private struct PaperListView: View {
     var body: some View {
         ForEach(papers) { paper in
             Button { appState.selectedPaper = paper } label: {
-                PaperRowView(paper: paper, isSaved: appState.isSaved(paper))
+                PaperRowView(paper: paper, isSaved: appState.isSaved(paper), isRead: appState.isRead(paper))
             }
             .buttonStyle(.plain)
             .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
@@ -244,7 +244,7 @@ private struct SavedPapersListView: View {
             } else {
                 ForEach(appState.savedPapers) { paper in
                     Button { appState.selectedPaper = paper } label: {
-                        PaperRowView(paper: paper, isSaved: true)
+                        PaperRowView(paper: paper, isSaved: true, isRead: appState.isRead(paper))
                     }
                     .buttonStyle(.plain)
                     .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
@@ -411,7 +411,7 @@ private struct TagPapersListView: View {
             } else {
                 ForEach(papers) { paper in
                     Button { appState.selectedPaper = paper } label: {
-                        PaperRowView(paper: paper, isSaved: appState.isSaved(paper))
+                        PaperRowView(paper: paper, isSaved: appState.isSaved(paper), isRead: appState.isRead(paper))
                     }
                     .buttonStyle(.plain)
                     .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))

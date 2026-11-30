@@ -1,0 +1,345 @@
+import SwiftUI
+
+/// Plugins list (Settings → 插件). One card per plugin: what it does,
+/// whether it is connected, on or off — plus add / delete / enable /
+/// disable / disconnect.
+///
+/// Keys are pasted here and saved to the Keychain only
+/// (`scholarfeed-plugin-<id>-api-key`); they are never shown back, never
+/// written to UserDefaults, and never hard-coded. Without a key (Exa,
+/// Zotero) or without a vault (Obsidian) the card says 未连接 in Chinese
+/// and the plugin does not pretend to work.
+///
+/// Local state lives in PluginRegistry (UserDefaults overrides over the
+/// bundled Plugins.json catalogue). When a backend is configured in
+/// Settings, list / toggle / add / delete are also pushed to
+/// /api/v1/plugins best-effort; a failed push only shows a note — the
+/// local change stays.
+struct PluginListView: View {
+    @State private var registry = PluginRegistry()
+    @AppStorage("scholarfeed.backendBaseURL") private var backendBaseURL = ""
+    @Environment(\.openURL) private var openURL
+
+    @State private var isShowingAdd = false
+    @State private var pluginToDelete: Plugin?
+
+    var body: some View {
+        List {
+            Section {
+                Text("插件只做清单里的适配器：搜索、正文抓取、笔记导出、保存引用。不加载、不运行任意第三方代码。API Key 由你在各服务官网创建后粘贴进来，只存钥匙串。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let lastError = registry.lastError {
+                Section { Text(lastError).font(.caption).foregroundStyle(.secondary) }
+            }
+            Section("已安装") {
+                if registry.plugins.isEmpty {
+                    ContentUnavailableView("暂无插件",
+                                           systemImage: "puzzlepiece",
+                                           description: Text("点右上角添加，从内置清单选一个，或自定义加一个。"))
+                }
+                ForEach(registry.plugins) { plugin in
+                    PluginCardView(plugin: plugin, registry: registry,
+                                   backendBaseURL: backendBaseURL,
+                                   openURL: openURL,
+                                   onDelete: { pluginToDelete = plugin })
+                }
+            }
+            Section {
+                Button("添加插件") { isShowingAdd = true }
+            }
+        }
+        .navigationTitle("插件")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("添加") { isShowingAdd = true }
+            }
+        }
+        .sheet(isPresented: $isShowingAdd) {
+            AddPluginSheet(registry: registry, backendBaseURL: backendBaseURL,
+                           isPresented: $isShowingAdd)
+        }
+        .confirmationDialog("删除插件？", isPresented: Binding(
+            get: { pluginToDelete != nil },
+            set: { if !$0 { pluginToDelete = nil } }
+        )) {
+            Button("删除", role: .destructive) {
+                if let plugin = pluginToDelete {
+                    delete(plugin)
+                    pluginToDelete = nil
+                }
+            }
+            Button("取消", role: .cancel) { pluginToDelete = nil }
+        } message: {
+            Text(pluginToDelete.map { "将删除「\($0.name)」，已保存的 Key 也会一并清除。" } ?? "")
+        }
+        .onAppear {
+            registry.refreshKeyPresence { id in
+                KeychainHelper.shared.read(service: "scholarfeed-plugin-\(id)-api-key") != nil
+            }
+            if !backendBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Task { await registry.refreshFromBackend(baseURL: backendBaseURL) }
+            }
+        }
+    }
+
+    private func delete(_ plugin: Plugin) {
+        KeychainHelper.shared.delete(service: "scholarfeed-plugin-\(plugin.id)-api-key")
+        registry.remove(id: plugin.id)
+        Task {
+            await registry.pushToBackend(baseURL: backendBaseURL,
+                                         path: "/api/v1/plugins/\(plugin.id)",
+                                         method: "DELETE")
+        }
+    }
+}
+
+// MARK: - One plugin card
+
+private struct PluginCardView: View {
+    var plugin: Plugin
+    var registry: PluginRegistry
+    var backendBaseURL: String
+    var openURL: OpenURLAction
+    var onDelete: () -> Void
+
+    @State private var keyText = ""
+    @State private var keySavedMessage: String?
+    @State private var vaultText = ""
+    @State private var userIDText = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(plugin.name).font(.headline)
+                    Text("\(plugin.pluginType) · \(plugin.authLabel)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { plugin.enabled },
+                    set: { enabled in
+                        registry.setEnabled(id: plugin.id, enabled: enabled)
+                        Task {
+                            await registry.pushToBackend(
+                                baseURL: backendBaseURL,
+                                path: "/api/v1/plugins/\(plugin.id)/\(enabled ? "enable" : "disable")",
+                                method: "POST")
+                        }
+                    }
+                ))
+                .labelsHidden()
+            }
+            Text(plugin.description).font(.subheadline)
+            if !plugin.capabilities.isEmpty {
+                Text(plugin.capabilities.joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Label(plugin.connectionLabel,
+                  systemImage: plugin.connected ? "checkmark.circle.fill" : "exclamationmark.circle")
+                .font(.caption)
+                .foregroundStyle(plugin.connected ? .green : .orange)
+            if !plugin.statusReason.isEmpty {
+                Text(plugin.statusReason).font(.caption).foregroundStyle(.secondary)
+            }
+            if plugin.requiresKey {
+                keySection
+            }
+            if plugin.id == "obsidian" {
+                obsidianSection
+            }
+            if plugin.id == "zotero" {
+                zoteroSection
+            }
+            HStack {
+                if plugin.hasKey {
+                    Button("断开") {
+                        KeychainHelper.shared.delete(service: "scholarfeed-plugin-\(plugin.id)-api-key")
+                        registry.disconnect(id: plugin.id)
+                        Task {
+                            await registry.pushToBackend(
+                                baseURL: backendBaseURL,
+                                path: "/api/v1/plugins/\(plugin.id)/disconnect",
+                                method: "POST")
+                        }
+                    }
+                }
+                Spacer()
+                Button("删除", role: .destructive) { onDelete() }
+            }
+            .font(.caption)
+        }
+        .padding(.vertical, 4)
+        .onAppear {
+            vaultText = plugin.config["vault"] ?? ""
+            userIDText = plugin.config["user_id"] ?? ""
+        }
+    }
+
+    // MARK: Key entry (Keychain only, never echoed back)
+
+    private var keySection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if plugin.hasKey {
+                Text("Key 已保存到钥匙串（不回显）。重新粘贴可替换。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            SecureField("粘贴 API Key", text: $keyText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            HStack {
+                Button("保存 Key 到钥匙串") {
+                    guard !keyText.isEmpty else { return }
+                    KeychainHelper.shared.save(keyText, service: "scholarfeed-plugin-\(plugin.id)-api-key")
+                    keyText = ""
+                    keySavedMessage = "已保存到钥匙串。"
+                    registry.refreshKeyPresence { id in
+                        KeychainHelper.shared.read(service: "scholarfeed-plugin-\(id)-api-key") != nil
+                    }
+                }
+                .disabled(keyText.isEmpty)
+                if let keySavedMessage {
+                    Text(keySavedMessage).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    // MARK: Obsidian vault config + export test
+
+    private var obsidianSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            TextField("Obsidian vault 名称", text: $vaultText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("保存 vault") {
+                registry.setConfig(id: plugin.id, key: "vault", value: vaultText)
+            }
+            if plugin.connected {
+                Button("在 Obsidian 中新建测试笔记") {
+                    if let url = registry.obsidianExportURL(
+                        title: "ScholarFeed 测试",
+                        body: "这是一条来自 ScholarFeed 的测试笔记。") {
+                        openURL(url)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Zotero user-id config
+
+    private var zoteroSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            TextField("Zotero 用户 ID", text: $userIDText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Text("用户 ID 在 zotero.org/settings/keys 页面可见。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Button("保存用户 ID") {
+                registry.setConfig(id: plugin.id, key: "user_id", value: userIDText)
+            }
+        }
+    }
+}
+
+// MARK: - Add plugin sheet
+
+private struct AddPluginSheet: View {
+    var registry: PluginRegistry
+    var backendBaseURL: String
+    @Binding var isPresented: Bool
+
+    @State private var customName = ""
+    @State private var customType = "search"
+    @State private var customEntryURL = ""
+    @State private var customDescription = ""
+    @State private var addError: String?
+
+    private let customTypes = ["search", "notes", "reference", "other"]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("内置清单") {
+                    if registry.availableBuiltins.isEmpty {
+                        Text("内置插件已全部安装。").font(.caption).foregroundStyle(.secondary)
+                    }
+                    ForEach(registry.availableBuiltins) { plugin in
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(plugin.name).font(.headline)
+                                Text(plugin.description).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("添加") {
+                                registry.installBuiltin(id: plugin.id)
+                                Task {
+                                    let payload = try? JSONSerialization.data(
+                                        withJSONObject: ["builtin_id": plugin.id])
+                                    await registry.pushToBackend(
+                                        baseURL: backendBaseURL,
+                                        path: "/api/v1/plugins/", method: "POST", body: payload)
+                                }
+                                isPresented = false
+                            }
+                        }
+                    }
+                }
+                Section("自定义插件") {
+                    TextField("名字", text: $customName)
+                    Picker("类型", selection: $customType) {
+                        ForEach(customTypes, id: \.self) { Text($0).tag($0) }
+                    }
+                    TextField("入口地址，如 https://example.org/search", text: $customEntryURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("描述（可选）", text: $customDescription)
+                    if let addError {
+                        Text(addError).font(.caption).foregroundStyle(.red)
+                    }
+                    Button("添加自定义插件") {
+                        guard let created = registry.addCustom(
+                            name: customName, type: customType,
+                            entryURL: customEntryURL, description: customDescription) else {
+                            addError = "添加失败：名字、类型、入口地址都要填，且名字不能与已有插件重复。"
+                            return
+                        }
+                        Task {
+                            let payload = try? JSONSerialization.data(withJSONObject: [
+                                "name": created.name, "type": created.pluginType,
+                                "entry_url": created.entryURL,
+                                "description": created.description,
+                            ])
+                            await registry.pushToBackend(
+                                baseURL: backendBaseURL,
+                                path: "/api/v1/plugins/", method: "POST", body: payload)
+                        }
+                        isPresented = false
+                    }
+                    .disabled(customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                              || customEntryURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                Section {
+                    Text("自定义插件只记录名字、类型与入口地址，不加载、不运行第三方代码。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("添加插件")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("取消") { isPresented = false }
+                }
+            }
+        }
+    }
+}

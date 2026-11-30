@@ -130,6 +130,25 @@ actor APIClient {
         return dtos.map(\.subscription)
     }
 
+    /// Bidirectional subscription sync (2026-11-30, C group):
+    /// POST /api/v1/subscriptions/sync with the client's local changes
+    /// and its last-sync watermark; the server applies last-writer-wins
+    /// on `updated_at`, reports losers in `rejected`, and returns every
+    /// remote change (including tombstones) newer than `since`. The
+    /// caller (Store) applies the returned changes locally; a throw
+    /// here (offline, bad status) means nothing was applied anywhere
+    /// and local data is untouched — the caller surfaces the error and
+    /// retries on the next refresh.
+    func syncSubscriptions(changes: [SubscriptionSyncChange], since: Date?) async throws -> SubscriptionSyncResult {
+        struct Request: Encodable {
+            var changes: [SubscriptionSyncChange]
+            var since: String?
+        }
+        let sinceString = since.map { ISO8601DateFormatter().string(from: $0) }
+        return try await post(path: "/api/v1/subscriptions/sync",
+                              body: Request(changes: changes, since: sinceString))
+    }
+
     // MARK: - Transport
 
     private func get<T: Decodable>(path: String, queryItems: [URLQueryItem] = []) async throws -> T {
@@ -149,6 +168,32 @@ actor APIClient {
         guard (200..<300).contains(http.statusCode) else { throw APIError.badStatus(http.statusCode) }
         return try decoder.decode(T.self, from: data)
     }
+
+    /// POST with a JSON body (sync only, for now). Same auth, status and
+    /// decode rules as `get`: 404 maps to `.notFound`, any other
+    /// non-2xx to `.badStatus`, and the body is decoded with the shared
+    /// ISO-8601 decoder. Dates in the request body are encoded ISO-8601
+    /// so the backend's `fromisoformat` parse accepts them.
+    private func post<T: Decodable, B: Encodable>(path: String, body: B) async throws -> T {
+        guard let baseURL else { throw APIError.notConfigured }
+        var components = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)
+        guard let url = components?.url else { throw APIError.invalidResponse }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let token = KeychainHelper.shared.read(service: "scholarfeed-backend-token") {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        request.httpBody = try encoder.encode(body)
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+        if http.statusCode == 404 { throw APIError.notFound }
+        guard (200..<300).contains(http.statusCode) else { throw APIError.badStatus(http.statusCode) }
+        return try decoder.decode(T.self, from: data)
+    }
 }
 
 // MARK: - Backend subscription DTO
@@ -159,15 +204,31 @@ actor APIClient {
 // `category`. This DTO decodes that shape and maps it onto the local
 // `Subscription` type; unknown backend source types fall back to `.rss`
 // rather than failing the whole list decode.
-private struct BackendSubscription: Decodable {
+//
+// Sync fields (2026-11-30, C group): `updatedAt` / `deletedAt` /
+// `isDeleted` / `clientUUID` / `websiteURL` / `updateFrequency` /
+// `enabled` are decoded when present (plain list responses carry them
+// too since the backend emits them everywhere) and used by Store's
+// pull path; they are optional so an older backend that omits them
+// still decodes. Internal, not private: Store reads them.
+struct BackendSubscription: Decodable {
     var id: UUID
     var title: String
     var feedURL: URL?
     var sourceType: SourceType
     var category: String?
+    var websiteURL: URL?
+    var updateFrequency: UpdateFrequency
+    var isPaused: Bool
+    var updatedAt: Date?
+    var deletedAt: Date?
+    var isDeleted: Bool
+    var clientUUID: UUID?
 
     enum CodingKeys: String, CodingKey {
         case id, title, name, feedURL, feedUrl, sourceType, category
+        case websiteURL, websiteUrl, updateFrequency, enabled
+        case updatedAt, deletedAt, isDeleted, clientUUID, client_uuid
     }
 
     init(from decoder: Decoder) throws {
@@ -182,10 +243,24 @@ private struct BackendSubscription: Decodable {
         let rawType = try container.decodeIfPresent(String.self, forKey: .sourceType) ?? "rss"
         sourceType = Self.sourceType(fromBackend: rawType)
         category = try container.decodeIfPresent(String.self, forKey: .category)
+        let websiteURLString = try container.decodeIfPresent(String.self, forKey: .websiteURL)
+            ?? container.decodeIfPresent(String.self, forKey: .websiteUrl)
+        websiteURL = websiteURLString.flatMap(URL.init(string:))
+        updateFrequency = UpdateFrequency.fromBackend(
+            try container.decodeIfPresent(String.self, forKey: .updateFrequency))
+        // Backend `enabled` false means paused on iOS; absent means active.
+        let enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled)
+        isPaused = !(enabled ?? true)
+        updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt)
+        deletedAt = try container.decodeIfPresent(Date.self, forKey: .deletedAt)
+        isDeleted = try container.decodeIfPresent(Bool.self, forKey: .isDeleted) ?? (deletedAt != nil)
+        clientUUID = try container.decodeIfPresent(UUID.self, forKey: .clientUUID)
+            ?? container.decodeIfPresent(UUID.self, forKey: .client_uuid)
     }
 
     var subscription: Subscription {
-        Subscription(id: id, title: title, feedURL: feedURL, sourceType: sourceType)
+        Subscription(id: id, title: title, feedURL: feedURL, sourceType: sourceType,
+                     updateFrequency: updateFrequency, isPaused: isPaused)
     }
 
     static func sourceType(fromBackend raw: String) -> SourceType {
@@ -203,5 +278,52 @@ private struct BackendSubscription: Decodable {
         case "google_scholar", "googlescholar": return .googleScholar
         default: return .rss
         }
+    }
+}
+
+// MARK: - Subscription sync DTOs (2026-11-30, C group)
+
+/// One local subscription change pushed to POST /subscriptions/sync.
+/// `id` is the local UUID (the server stores it as `client_uuid` and
+/// resolves later changes by it). `updateFrequency` is the backend slug
+/// ("hourly" / "daily" / "alternate_days" / "weekly" / "manual"), not
+/// the iOS display string. A deletion carries `isDeleted` (and
+/// `deletedAt`) with the last-known content fields left nil.
+struct SubscriptionSyncChange: Encodable {
+    var id: UUID
+    var title: String?
+    var feedURL: String?
+    var websiteURL: String?
+    var updateFrequency: String?
+    var enabled: Bool?
+    var category: String?
+    var updatedAt: Date
+    var deletedAt: Date?
+    var isDeleted: Bool
+}
+
+/// POST /subscriptions/sync response. `applied` / `rejected` are client
+/// UUIDs; a rejected change lost last-writer-wins and its winning
+/// remote version is in `changes`. `changes` are the remote rows newer
+/// than the client's `since` watermark (tombstones included).
+/// `serverTime` is the server clock the client stores as its new
+/// watermark — never the client's own clock, so a skewed device clock
+/// cannot make the next pull miss remote rows.
+struct SubscriptionSyncResult: Decodable {
+    var applied: [String]
+    var rejected: [RejectedChange]
+    var changes: [BackendSubscription]
+    var idMap: [String: String]
+    var serverTime: Date?
+
+    struct RejectedChange: Decodable {
+        var id: String
+        var reason: String
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case applied, rejected, changes
+        case idMap = "id_map"
+        case serverTime = "server_time"
     }
 }

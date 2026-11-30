@@ -71,6 +71,15 @@ final class AppState {
     var isRefreshing = false
     var lastRefreshDate: Date?
 
+    /// Reason the last subscription sync failed, in Chinese (nil when
+    /// the last sync succeeded or sync never ran). A failed sync never
+    /// discards local data: the rows (including tombstones) are kept
+    /// verbatim and retried on the next sync. `refreshToday` surfaces
+    /// this through `lastRefreshError` (Today's banner) when the paper
+    /// refresh itself has nothing else to report, so the failure is
+    /// visible instead of silent.
+    var subscriptionSyncError: String?
+
     /// Reason the last refresh came back empty, in Chinese (nil when the
     /// last refresh returned papers or nothing was attempted). Today shows
     /// this in its empty state when subscriptions exist, so a failed or
@@ -169,6 +178,52 @@ final class AppState {
         downloadedPaperIDs = loadDownloadedPaperIDs()
         reconcileDownloadedPaperIDs(in: context)
         restoreCachedTodayPapers(in: context)
+        // Subscription sync (2026-11-30, C group): push local changes
+        // and pull remote ones when a backend is configured. Runs in the
+        // background; a failure only sets `subscriptionSyncError` and
+        // never touches local data. Unconfigured backend means local
+        // RSS mode: nothing to sync, silently skipped.
+        Task { await syncSubscriptionsIfConfigured() }
+    }
+
+    /// Whether a paper has been opened in the Reader. Backed by the
+    /// same `readPaperIDs` set `recordRead` maintains (restored from
+    /// StoredPaper.isRead at launch), so the greyed-read styling in
+    /// PaperRowView always agrees with the unread-count bookkeeping.
+    func isRead(_ paper: Paper) -> Bool {
+        readPaperIDs.contains(paper.id)
+    }
+
+    /// One bidirectional subscription sync round (Store
+    /// `syncSubscriptions`: push local changes, then pull remote ones).
+    /// No-op when no backend is configured or no ModelContext is bound
+    /// yet. On success reloads the in-memory subscription list when
+    /// anything changed remotely and clears the sync error; on failure
+    /// keeps local data verbatim and records a Chinese reason for the
+    /// Today banner — the failure is retried on the next refresh, never
+    /// by deleting local rows.
+    @MainActor
+    func syncSubscriptionsIfConfigured() async {
+        guard !backendBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let context = modelContext else { return }
+        do {
+            let report = try await Store.syncSubscriptions(baseURLString: backendBaseURL, in: context)
+            subscriptionSyncError = nil
+            if report.pulled > 0 || report.pushed > 0 {
+                subscriptions = Store.fetchSubscriptions(in: context)
+            }
+        } catch {
+            subscriptionSyncError = "订阅同步失败（\(error.localizedDescription)）：本地订阅未丢失，下次联网时重试。"
+        }
+    }
+
+    /// Surfaces a sync failure through Today's failure banner when the
+    /// paper refresh itself has nothing else to report. Called at the
+    /// exits of `refreshToday`; never overwrites a paper-refresh reason.
+    private func surfaceSyncErrorIfNeeded() {
+        if subscriptionSyncError != nil, lastRefreshError == nil {
+            lastRefreshError = subscriptionSyncError
+        }
     }
 
     /// Cold-start Today: show the last fetched papers immediately, then
@@ -268,6 +323,12 @@ final class AppState {
         }
         isRefreshing = true
         defer { isRefreshing = false }
+        // Subscription sync first: local edits/deletes go up and remote
+        // wins come down before the paper pull, so the refresh works on
+        // the merged subscription list. A sync failure never blocks the
+        // paper refresh — local subscriptions are still pulled — and is
+        // surfaced through the failure banner at the exits below.
+        await syncSubscriptionsIfConfigured()
         if !backendBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             do {
                 let digest = try await APIClient(baseURLString: backendBaseURL).fetchToday()
@@ -284,9 +345,11 @@ final class AppState {
                 // 时原因里会同时写清后端失败与本地各源的情况。
                 await refreshLocally(backendFailure: error.localizedDescription, includeManual: force)
             }
+            surfaceSyncErrorIfNeeded()
             return
         }
         await refreshLocally(includeManual: force)
+        surfaceSyncErrorIfNeeded()
     }
 
     /// Backend digest intake: caches the papers (Today cache for cold

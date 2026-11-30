@@ -101,6 +101,17 @@ final class StoredPaper {
 /// defaults (0 / nil / "Daily"); SwiftData lightweight migration handles
 /// existing stores, no manual migration step. Rows written before the
 /// new columns existed read back as 0 / nil / .daily.
+///
+/// Sync columns (2026-11-30, C group): `updatedAt` is the last-write
+/// stamp for last-writer-wins sync (bumped only by user-meaningful
+/// edits — title / URL / collection / pause / frequency — never by
+/// refresh bookkeeping like unreadCount / lastCheckedAt, so a routine
+/// pull cannot claim recency over a real edit on another device);
+/// `deletedAt` is the tombstone: a deleted subscription keeps its row
+/// with `deletedAt` set until the server acknowledges the deletion, so
+/// an offline delete is not lost. Both have defaults, same lightweight
+/// migration story; rows written before them read back as "now" /
+/// "not deleted".
 @Model
 final class StoredSubscription {
     @Attribute(.unique) var id: UUID
@@ -122,6 +133,8 @@ final class StoredSubscription {
     /// degrades to .daily instead of failing the row.
     var updateFrequencyRaw: String = UpdateFrequency.daily.rawValue
     var lastError: String?
+    var updatedAt: Date = Date()
+    var deletedAt: Date? = nil
 
     init(subscription: Subscription, sortOrder: Int = 0) {
         self.id = subscription.id
@@ -329,7 +342,17 @@ enum Store {
         for (index, subscription) in subscriptions.enumerated() {
             let id = subscription.id
             let descriptor = FetchDescriptor<StoredSubscription>(predicate: #Predicate { $0.id == id })
-            if (try? context.fetch(descriptor).first) != nil { continue }
+            if let row = try? context.fetch(descriptor).first {
+                // Re-importing a subscription deleted earlier is an
+                // un-delete: clear the tombstone (and mark it dirty so
+                // the resurrect syncs) instead of silently keeping it
+                // deleted. A live row is still left alone.
+                if row.deletedAt != nil {
+                    row.deletedAt = nil
+                    row.updatedAt = Date()
+                }
+                continue
+            }
             context.insert(StoredSubscription(subscription: subscription, sortOrder: index))
         }
         try? context.save()
@@ -362,19 +385,46 @@ enum Store {
     /// Deletes one subscription from SwiftData. Callers must remove it
     /// from `AppState.subscriptions` as well; deleting from memory alone
     /// is what made "deleted" subscriptions come back after relaunch.
+    ///
+    /// Sync (2026-11-30, C group): this writes a tombstone, not a hard
+    /// delete — the row stays with `deletedAt` set until the server
+    /// acknowledges the deletion in a sync push, so an offline delete
+    /// is never lost. `fetchSubscriptions` hides tombstoned rows, so
+    /// the UI still treats the subscription as gone immediately.
+    /// Use `purgeSyncedTombstones` (called by the sync push) to remove
+    /// acknowledged tombstones for good.
     @MainActor
     static func deleteSubscription(_ id: UUID, in context: ModelContext) {
         deleteSubscriptions([id], in: context)
     }
 
-    /// Deletes several subscriptions from SwiftData.
+    /// Deletes several subscriptions from SwiftData (tombstones; see
+    /// `deleteSubscription`).
     @MainActor
     static func deleteSubscriptions(_ ids: [UUID], in context: ModelContext) {
         guard !ids.isEmpty else { return }
         let idSet = Set(ids)
         let descriptor = FetchDescriptor<StoredSubscription>()
         let rows = (try? context.fetch(descriptor)) ?? []
-        for row in rows where idSet.contains(row.id) {
+        let now = Date()
+        for row in rows where idSet.contains(row.id) && row.deletedAt == nil {
+            row.deletedAt = now
+            row.updatedAt = now
+        }
+        try? context.save()
+    }
+
+    /// Removes tombstoned rows the server has acknowledged (their ids
+    /// were in a sync push's `applied` list). Never called for a
+    /// tombstone the server has not seen: that is what would lose an
+    /// offline delete.
+    @MainActor
+    static func purgeSyncedTombstones(_ ids: [UUID], in context: ModelContext) {
+        guard !ids.isEmpty else { return }
+        let idSet = Set(ids)
+        let descriptor = FetchDescriptor<StoredSubscription>()
+        let rows = (try? context.fetch(descriptor)) ?? []
+        for row in rows where idSet.contains(row.id) && row.deletedAt != nil {
             context.delete(row)
         }
         try? context.save()
@@ -409,11 +459,26 @@ enum Store {
     /// unread count, last checked time and last error. Never inserts: a
     /// subscription that only lives in memory must not leak into the
     /// store through an update.
+    ///
+    /// Sync (2026-11-30, C group): `updatedAt` is bumped only when a
+    /// user-meaningful field changed (title / feed URL / website URL /
+    /// source type / collection / paused / update frequency). Refresh
+    /// bookkeeping (unreadCount / lastCheckedAt / lastError / feed
+    /// status) never bumps it, so a routine pull cannot claim recency
+    /// over a real edit made on another device.
     @MainActor
     static func updateSubscription(_ subscription: Subscription, in context: ModelContext) {
         let id = subscription.id
         let descriptor = FetchDescriptor<StoredSubscription>(predicate: #Predicate { $0.id == id })
         guard let row = try? context.fetch(descriptor).first else { return }
+        let meaningfulChange =
+            row.title != subscription.title
+            || row.feedURLString != subscription.feedURL?.absoluteString
+            || row.websiteURLString != subscription.websiteURL?.absoluteString
+            || row.sourceTypeRaw != subscription.sourceType.rawValue
+            || row.collectionID != subscription.collectionID
+            || row.isPaused != subscription.isPaused
+            || row.updateFrequencyRaw != subscription.updateFrequency.rawValue
         row.title = subscription.title
         row.feedURLString = subscription.feedURL?.absoluteString
         row.websiteURLString = subscription.websiteURL?.absoluteString
@@ -425,6 +490,9 @@ enum Store {
         row.unreadCount = subscription.unreadCount
         row.lastCheckedAt = subscription.lastCheckedAt
         row.lastError = subscription.lastError
+        if meaningfulChange {
+            row.updatedAt = Date()
+        }
         try? context.save()
     }
 
@@ -465,10 +533,15 @@ enum Store {
     }
 
     /// Persisted subscriptions, in stored order. Empty when nothing was ever imported.
+    /// Tombstoned rows (deleted, awaiting sync acknowledgement) are
+    /// hidden: the UI treats a deleted subscription as gone at once,
+    /// even before the server has seen the deletion.
     @MainActor
     static func fetchSubscriptions(in context: ModelContext) -> [Subscription] {
         let descriptor = FetchDescriptor<StoredSubscription>(sortBy: [SortDescriptor(\.sortOrder)])
-        return (try? context.fetch(descriptor))?.map { $0.toSubscription() } ?? []
+        return ((try? context.fetch(descriptor)) ?? [])
+            .filter { $0.deletedAt == nil }
+            .map { $0.toSubscription() }
     }
 
     /// The persisted library for launch restore: groups + subscriptions as
@@ -481,5 +554,208 @@ enum Store {
         let subscriptions = fetchSubscriptions(in: context)
         guard !collections.isEmpty || !subscriptions.isEmpty else { return nil }
         return (collections, subscriptions)
+    }
+
+    // MARK: - Subscription sync (2026-11-30, C group)
+    //
+    // Direction: neither side is master. Key is the subscription UUID
+    // (`StoredSubscription.id`, stored server-side as `client_uuid`;
+    // backend-created rows resolve by their stable uuid5 `id`). Conflict
+    // rule is last-writer-wins on `updated_at`: the newer change wins,
+    // the loser is reported in the sync response's `rejected` list and
+    // its winning remote version comes back in `changes`, so the local
+    // row is overwritten with the winner. Deletion is a tombstone
+    // (`deletedAt`): a deleted row is pushed as a deleted change, the
+    // server soft-deletes its row, and other devices learn the deletion
+    // when they pull the tombstone.
+    //
+    // Offline behaviour: a failed push or pull throws and NOTHING is
+    // applied anywhere — local rows (including tombstones) are kept
+    // verbatim and the watermark does not advance, so the next sync
+    // retries the same changes. The caller (AppState) surfaces the
+    // error; sync never deletes local data on failure.
+    //
+    // Watermark: the last-sync instant is the SERVER clock returned by
+    // the last successful pull (`server_time`), never the device clock,
+    // so a skewed device clock cannot make a later pull miss remote
+    // rows. It advances only in `pullRemoteChanges`, after the remote
+    // changes were applied — the push reuses the old watermark, so a
+    // conflict winner is never filtered out of the pull.
+
+    /// Sync report for one `syncSubscriptions` round.
+    struct SubscriptionSyncReport {
+        var pushed: Int      // local changes the server applied
+        var pulled: Int      // remote changes applied locally
+        var rejected: [String]  // client UUIDs that lost last-writer-wins
+    }
+
+    /// UserDefaults key for the last-sync watermark (server clock).
+    private static let lastSyncKey = "scholarfeed.subscriptionSync.lastSyncedAt"
+
+    static func loadLastSyncDate() -> Date? {
+        UserDefaults.standard.object(forKey: lastSyncKey) as? Date
+    }
+
+    private static func saveLastSyncDate(_ date: Date) {
+        UserDefaults.standard.set(date, forKey: lastSyncKey)
+    }
+
+    /// Backend slug for an update frequency ("Daily" -> "daily",
+    /// "Alternate days" -> "alternate_days"). The backend rejects any
+    /// other spelling, so this mapping is the only place the conversion
+    /// lives.
+    private static func backendFrequencySlug(_ frequency: UpdateFrequency) -> String {
+        switch frequency {
+        case .hourly: return "hourly"
+        case .daily: return "daily"
+        case .alternateDays: return "alternate_days"
+        case .weekly: return "weekly"
+        case .manual: return "manual"
+        }
+    }
+
+    /// Local changes since the last sync: every row (tombstones
+    /// included) whose `updatedAt` is newer than the watermark, oldest
+    /// first. `nil` watermark means "first sync": everything is dirty.
+    @MainActor
+    static func fetchDirtySubscriptionChanges(since lastSync: Date?, in context: ModelContext) -> [SubscriptionSyncChange] {
+        let descriptor = FetchDescriptor<StoredSubscription>(sortBy: [SortDescriptor(\.updatedAt)])
+        let rows = (try? context.fetch(descriptor)) ?? []
+        let dirty = rows.filter { lastSync == nil || $0.updatedAt > lastSync! }
+        let categoryNames = Dictionary(uniqueKeysWithValues: fetchCollections(in: context).map { ($0.id, $0.name) })
+        return dirty.map { row in
+            SubscriptionSyncChange(
+                id: row.id,
+                title: row.deletedAt == nil ? row.title : nil,
+                feedURL: row.deletedAt == nil ? row.feedURLString : nil,
+                websiteURL: row.deletedAt == nil ? row.websiteURLString : nil,
+                updateFrequency: row.deletedAt == nil
+                    ? backendFrequencySlug(UpdateFrequency(rawValue: row.updateFrequencyRaw) ?? .daily) : nil,
+                enabled: row.deletedAt == nil ? !row.isPaused : nil,
+                category: row.deletedAt == nil
+                    ? row.collectionID.flatMap { categoryNames[$0] } : nil,
+                updatedAt: row.updatedAt,
+                deletedAt: row.deletedAt,
+                isDeleted: row.deletedAt != nil
+            )
+        }
+    }
+
+    /// Applies remote changes (from a sync push or pull) to local rows.
+    /// Last-writer-wins per row on `updatedAt`, compared against the
+    /// local row's stamp; a remote tombstone deletes the local row only
+    /// when the local row is not newer (a newer local edit survives and
+    /// the next push resurrects the server row). Unread counts, last
+    /// checked times and last errors are local operational state and are
+    /// never overwritten by a remote change. Idempotent: applying the
+    /// same remote list twice changes nothing the second time.
+    @MainActor
+    static func applyRemoteSubscriptionChanges(_ changes: [BackendSubscription], in context: ModelContext) {
+        guard !changes.isEmpty else { return }
+        var rows = (try? context.fetch(FetchDescriptor<StoredSubscription>())) ?? []
+        let collections = fetchCollections(in: context)
+        for change in changes {
+            let row = rows.first { $0.id == change.id || $0.id == change.clientUUID }
+            let remoteAt = change.updatedAt ?? .distantPast
+            if change.isDeleted {
+                if let row, row.updatedAt <= remoteAt {
+                    context.delete(row)
+                    rows.removeAll { $0.id == row.id }
+                }
+                continue
+            }
+            if let row {
+                guard remoteAt >= row.updatedAt else { continue }
+                applyRemoteFields(change, to: row, collections: collections)
+                row.updatedAt = change.updatedAt ?? Date()
+            } else {
+                let subscription = change.subscription
+                let newRow = StoredSubscription(subscription: subscription, sortOrder: rows.count)
+                applyRemoteFields(change, to: newRow, collections: collections)
+                newRow.updatedAt = change.updatedAt ?? Date()
+                context.insert(newRow)
+                rows.append(newRow)
+            }
+        }
+        try? context.save()
+    }
+
+    /// Copies the sync-relevant fields of a remote subscription onto a
+    /// local row. Category arrives as a name; it maps to a local
+    /// collection id only when a collection with that name exists —
+    /// otherwise the subscription lands ungrouped rather than inventing
+    /// a group. Feed status stays local: the backend has no such field.
+    private static func applyRemoteFields(_ change: BackendSubscription, to row: StoredSubscription, collections: [Collection]) {
+        row.title = change.title
+        row.feedURLString = change.feedURL?.absoluteString
+        row.websiteURLString = change.websiteURL?.absoluteString
+        row.sourceTypeRaw = change.sourceType.rawValue
+        row.collectionID = change.category.flatMap { name in
+            collections.first { $0.name == name }?.id
+        }
+        row.isPaused = change.isPaused
+        row.updateFrequencyRaw = change.updateFrequency.rawValue
+        row.deletedAt = nil
+    }
+
+    /// Pushes local changes to the backend and applies the server's
+    /// answer (conflict winners included) locally. Returns the applied
+    /// client UUIDs. No-ops without a network call when nothing is
+    /// dirty. Throws on any failure (offline, bad status): nothing is
+    /// applied and no tombstone is purged, so the same changes are
+    /// retried on the next sync.
+    @MainActor
+    @discardableResult
+    static func pushLocalChanges(baseURLString: String, in context: ModelContext) async throws -> [String] {
+        let lastSync = loadLastSyncDate()
+        let changes = fetchDirtySubscriptionChanges(since: lastSync, in: context)
+        guard !changes.isEmpty else { return [] }
+        let result = try await APIClient(baseURLString: baseURLString)
+            .syncSubscriptions(changes: changes, since: lastSync)
+        applyRemoteSubscriptionChanges(result.changes, in: context)
+        purgeSyncedTombstones(result.applied.compactMap(UUID.init(uuidString:)), in: context)
+        return result.applied
+    }
+
+    /// Pulls remote changes newer than the watermark and applies them,
+    /// then advances the watermark to the server clock. Throws on any
+    /// failure: nothing is applied and the watermark does not advance.
+    /// Returns the number of remote changes applied.
+    @MainActor
+    @discardableResult
+    static func pullRemoteChanges(baseURLString: String, in context: ModelContext) async throws -> Int {
+        let lastSync = loadLastSyncDate()
+        let result = try await APIClient(baseURLString: baseURLString)
+            .syncSubscriptions(changes: [], since: lastSync)
+        applyRemoteSubscriptionChanges(result.changes, in: context)
+        if let serverTime = result.serverTime {
+            saveLastSyncDate(serverTime)
+        }
+        return result.changes.count
+    }
+
+    /// One full round: push local changes, then pull remote changes.
+    /// The push reuses the old watermark (its response already carries
+    /// the conflict winners); only the pull advances the watermark, so
+    /// a winner is never filtered out between the two calls. Throws on
+    /// the first failing leg; a push that succeeded before a pull
+    /// failure is safe to retry — the pull is idempotent and the
+    /// watermark was not advanced.
+    @MainActor
+    static func syncSubscriptions(baseURLString: String, in context: ModelContext) async throws -> SubscriptionSyncReport {
+        let lastSync = loadLastSyncDate()
+        let changes = fetchDirtySubscriptionChanges(since: lastSync, in: context)
+        var pushed = 0
+        var rejected: [String] = []
+        if !changes.isEmpty {
+            let result = try await APIClient(baseURLString: baseURLString)
+                .syncSubscriptions(changes: changes, since: lastSync)
+            pushed = result.applied.count
+            rejected = result.rejected.map(\.id)
+            applyRemoteSubscriptionChanges(result.changes, in: context)
+            purgeSyncedTombstones(result.applied.compactMap(UUID.init(uuidString:)), in: context)
+        }
+        let pulled = try await pullRemoteChanges(baseURLString: baseURLString, in: context)
+        return SubscriptionSyncReport(pushed: pushed, pulled: pulled, rejected: rejected)
     }
 }

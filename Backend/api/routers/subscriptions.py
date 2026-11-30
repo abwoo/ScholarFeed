@@ -14,6 +14,7 @@ iOS contract (2026-11-30, B group):
   never changes between calls. Consumers that treated ``id`` as an int
   must switch to ``db_id`` for the integer key or parse ``id`` as a UUID.
 """
+import datetime as dt
 import uuid
 from urllib.parse import urlsplit, urlunsplit
 
@@ -101,8 +102,29 @@ def subscription_uuid_for_url(url: str) -> str:
 def resolve_subscription(db: Session, user_id: int, subscription_id: str) -> Subscription | None:
     """Resolve a subscription by integer db_id or by its stable UUID string
     (the ``id`` the API returns). None when it belongs to nobody or to
-    another user."""
+    another user. Soft-deleted rows (tombstones, see ``deleted_at``) never
+    resolve here: PATCH / DELETE on one is a 404, exactly as if the row
+    were gone — only the sync endpoint sees tombstones."""
+    target = resolve_subscription_any(db, user_id, subscription_id)
+    if target is not None and target.deleted_at is not None:
+        return None
+    return target
+
+
+def resolve_subscription_any(db: Session, user_id: int, subscription_id: str) -> Subscription | None:
+    """Same as :func:`resolve_subscription` but tombstones resolve too.
+    Only the sync endpoint uses this: it needs to see a deleted row to
+    decide resurrect-vs-reject by ``updated_at``. Resolution order:
+    ``client_uuid`` first (the iOS device's UUID, stored verbatim on
+    create/sync), then the stable uuid5(db id), then the integer db id."""
     ident = (subscription_id or "").strip()
+    if not ident:
+        return None
+    target = (db.query(Subscription)
+              .filter(Subscription.user_id == user_id,
+                      Subscription.client_uuid == ident).first())
+    if target is not None:
+        return target
     if ident.isdigit():
         target = (db.query(Subscription)
                   .filter(Subscription.user_id == user_id,
@@ -113,6 +135,40 @@ def resolve_subscription(db: Session, user_id: int, subscription_id: str) -> Sub
         if subscription_uuid(s.id) == ident:
             return s
     return None
+
+
+def _epoch() -> "dt.datetime":
+    return dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+
+
+def _parse_iso(value: str | None) -> "dt.datetime | None":
+    """Parse an ISO-8601 timestamp (trailing ``Z`` accepted) to an aware
+    datetime. None for empty / unparseable input — sync callers treat
+    that as "no timestamp" (epoch for comparisons, never a crash)."""
+    if not value or not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed
+
+
+def _row_updated_at(s: Subscription) -> "dt.datetime":
+    """The row's last-write stamp for last-writer-wins. Rows written
+    before ``updated_at`` was ever populated read as epoch, so any real
+    client timestamp beats them."""
+    value = s.updated_at
+    if value is None:
+        return _epoch()
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=dt.timezone.utc)
+    return value
 
 
 def subscription_source_ids(s: Subscription) -> list[str]:
@@ -135,7 +191,9 @@ def unread_counts_for_user(db: Session, user_id: int) -> dict[int, int]:
     """
     read_ids = {r[0] for r in db.query(ReadingState.paper_id).filter(
         ReadingState.user_id == user_id, ReadingState.read == True).all()}  # noqa: E712
-    subs = db.query(Subscription).filter(Subscription.user_id == user_id).all()
+    subs = (db.query(Subscription)
+            .filter(Subscription.user_id == user_id,
+                    Subscription.deleted_at.is_(None)).all())
     counts: dict[int, int] = {}
     for s in subs:
         wanted = set(subscription_source_ids(s))
@@ -199,6 +257,14 @@ def subscription_to_dict(s: Subscription, unread_count: int | None = None) -> di
     return {
         # identity -- UUID string is the contract; db_id is the integer PK
         "id": subscription_uuid(s.id), "db_id": s.id,
+        # Sync keys: the iOS client's UUID for this row (None for rows
+        # created before sync existed), the last-write stamp the sync
+        # protocol compares, and the tombstone (deleted_at set means this
+        # row is a deletion marker, only ever returned by POST /sync).
+        "client_uuid": s.client_uuid, "clientUUID": s.client_uuid,
+        "updated_at": _iso(s.updated_at), "updatedAt": _iso(s.updated_at),
+        "deleted_at": _iso(s.deleted_at), "deletedAt": _iso(s.deleted_at),
+        "is_deleted": s.deleted_at is not None, "isDeleted": s.deleted_at is not None,
         "title": s.name, "name": s.name,
         "kind": s.kind, "enabled": s.enabled,
         "feedURL": feed_url, "feedUrl": feed_url,
@@ -225,7 +291,9 @@ def get_unread_counts(user_id: int = 1, db: Session = Depends(get_db)):
     subscription — so the per-subscription numbers may sum to less than
     the total, never more.
     """
-    subs = db.query(Subscription).filter(Subscription.user_id == user_id).all()
+    subs = (db.query(Subscription)
+            .filter(Subscription.user_id == user_id,
+                    Subscription.deleted_at.is_(None)).all())
     counts = unread_counts_for_user(db, user_id)
     return {"total_unread": total_unread_for_user(db, user_id),
             "counts": [{"subscription_id": s.id, "id": subscription_uuid(s.id),
@@ -235,7 +303,9 @@ def get_unread_counts(user_id: int = 1, db: Session = Depends(get_db)):
 
 @router.get("/")
 def list_subscriptions(user_id: int = 1, db: Session = Depends(get_db)):
-    rows = db.query(Subscription).filter(Subscription.user_id == user_id).all()
+    rows = (db.query(Subscription)
+            .filter(Subscription.user_id == user_id,
+                    Subscription.deleted_at.is_(None)).all())
     counts = unread_counts_for_user(db, user_id)
     return [subscription_to_dict(s, unread_count=counts.get(s.id, 0)) for s in rows]
 
@@ -244,13 +314,17 @@ def list_subscriptions(user_id: int = 1, db: Session = Depends(get_db)):
 def create_subscription(name: str, kind: str = "feed", user_id: int = 1,
                         feedURL: str | None = None, websiteURL: str | None = None,
                         updateFrequency: str | None = None,
+                        clientUUID: str | None = None,
                         db: Session = Depends(get_db)):
     """Create a subscription. ``feedURL`` (when given) also creates the
     SubscriptionSource row, so the subscription is immediately pollable
     — previously only the Subscription row was created and the feed URL
     had nowhere to live. ``websiteURL`` is stored as-is; ``updateFrequency``
     defaults to "daily" and must be one of hourly / daily /
-    alternate_days / weekly / manual (400 otherwise)."""
+    alternate_days / weekly / manual (400 otherwise). ``clientUUID`` (the
+    iOS client's UUID for this subscription) is stored verbatim when
+    given, so a later sync change carrying that UUID resolves to this
+    row instead of creating a duplicate."""
     from models import SourceType
     try:
         frequency = normalize_frequency(updateFrequency) or "daily"
@@ -258,7 +332,8 @@ def create_subscription(name: str, kind: str = "feed", user_id: int = 1,
         raise HTTPException(status_code=400, detail=str(e))
     s = Subscription(user_id=user_id, name=name, kind=kind,
                      website_url=(websiteURL or "").strip() or None,
-                     update_frequency=frequency)
+                     update_frequency=frequency,
+                     client_uuid=(clientUUID or "").strip() or None)
     db.add(s)
     db.flush()
     if (feedURL or "").strip():
@@ -320,26 +395,228 @@ def patch_subscription(subscription_id: str, patch: SubscriptionPatch,
 
 @router.delete("/{subscription_id}")
 def delete_subscription(subscription_id: str, user_id: int = 1, db: Session = Depends(get_db)):
-    """Delete one of the user's subscriptions, by integer ``db_id`` or by
-    its stable UUID string (the ``id`` the API returns; the iOS client
-    only holds the UUID). Its sources go with it (the
-    Subscription.sources relationship cascades delete-orphan); papers
-    already in the library are untouched, and the user's collections
-    are untouched — a group that loses its last feed simply reports
-    ``feed_count`` 0. 404 when the id belongs to nobody or to another
-    user. After a successful delete the subscription no longer appears
-    in GET /subscriptions/ or GET /feeds/.
+    """Soft-delete one of the user's subscriptions, by integer ``db_id``
+    or by its stable UUID string (the ``id`` the API returns; the iOS
+    client only holds the UUID). The row is kept as a tombstone
+    (``deleted_at`` set, ``enabled`` False) so other devices learn the
+    deletion on their next sync; its sources are removed at delete time,
+    papers already in the library are untouched, and the user's
+    collections are untouched — a group that loses its last feed simply
+    reports ``feed_count`` 0. 404 when the id belongs to nobody, to
+    another user, or to an already-deleted subscription. After a
+    successful delete the subscription no longer appears in
+    GET /subscriptions/ or GET /feeds/.
     """
     from fastapi import HTTPException
     target = resolve_subscription(db, user_id, subscription_id)
     if target is None:
         raise HTTPException(status_code=404, detail="subscription not found")
-    # Read the return values first: after delete + commit the row is gone
-    # and its attributes can no longer be refreshed.
+    # Read the return values first: after commit the row is a tombstone
+    # and its sources are gone.
     deleted_uuid = subscription_uuid(target.id)
     deleted_db_id = target.id
     deleted_title = target.name
-    db.delete(target)
+    _soft_delete(db, target, dt.datetime.now(dt.timezone.utc))
     db.commit()
     return {"deleted": deleted_uuid, "db_id": deleted_db_id,
-            "title": deleted_title}
+            "title": deleted_title,
+            "deleted_at": _iso(target.deleted_at), "is_deleted": True}
+
+
+def _soft_delete(db: Session, target: Subscription, when: "dt.datetime") -> None:
+    """Turn a row into a tombstone: mark it deleted (and disabled, so
+    the scheduler never polls it again), drop its sources, and stamp
+    ``updated_at`` with the deletion time so last-writer-wins compares
+    the deletion against later edits on the same clock. Does not commit:
+    the caller owns the transaction."""
+    for src in list(target.sources):
+        db.delete(src)
+    target.deleted_at = when
+    target.enabled = False
+    target.updated_at = when
+
+
+def _apply_feed_url(db: Session, target: Subscription, feed_url: str | None) -> None:
+    """Point a subscription at a feed URL during sync: update the first
+    feed-like source in place when one exists (the id never changes),
+    otherwise add an RSS source row. No-op when no URL is given — a
+    change that carries no feedURL is not a request to clear it."""
+    if not (feed_url or "").strip():
+        return
+    url = normalize_feed_url(feed_url)
+    feed_types = ("rss", "atom", "json_feed")
+    existing = next((x for x in target.sources
+                     if x.source_type.value in feed_types), None)
+    if existing is not None:
+        existing.source_id = url
+        return
+    from models import SourceType
+    db.add(SubscriptionSource(subscription_id=target.id, source_type=SourceType.RSS,
+                              source_id=url))
+
+
+class SyncChange(BaseModel):
+    """One local change in a POST /subscriptions/sync request. ``id`` is
+    the iOS client's UUID for the subscription (its ``client_uuid``; for
+    a subscription first created on the backend it is the stable uuid5
+    ``id`` the API returns). Every content field is optional: a change
+    only carries what the client changed. ``updated_at`` is the client's
+    last-write stamp for this change; ``deleted_at`` / ``is_deleted``
+    marks a deletion (tombstone). A change with no usable timestamp is
+    treated as epoch-old, so it never beats a real server write."""
+    id: str
+    title: str | None = None
+    feedURL: str | None = None
+    feedUrl: str | None = None
+    websiteURL: str | None = None
+    updateFrequency: str | None = None
+    enabled: bool | None = None
+    category: str | None = None
+    updated_at: str | None = None
+    updatedAt: str | None = None
+    deleted_at: str | None = None
+    deletedAt: str | None = None
+    is_deleted: bool | None = None
+    isDeleted: bool | None = None
+
+    def change_updated_at(self) -> "dt.datetime":
+        return _parse_iso(self.updated_at) or _parse_iso(self.updatedAt) or _epoch()
+
+    def change_deleted_at(self) -> "dt.datetime | None":
+        return _parse_iso(self.deleted_at) or _parse_iso(self.deletedAt)
+
+    def change_is_deleted(self) -> bool:
+        return bool(self.is_deleted or self.isDeleted or self.change_deleted_at() is not None)
+
+    def change_feed_url(self) -> str | None:
+        return self.feedURL if self.feedURL is not None else self.feedUrl
+
+
+class SyncRequest(BaseModel):
+    """POST /subscriptions/sync body. ``changes`` are the client's local
+    changes since its last sync (each keyed by the client's UUID);
+    ``since`` is the client's last-sync watermark — the server returns
+    every subscription (including tombstones) whose ``updated_at`` is
+    newer than it, so the client can apply remote wins and deletions.
+    ``since`` null means "first sync": all rows are returned."""
+    changes: list[SyncChange] = []
+    since: str | None = None
+
+
+@router.post("/sync")
+def sync_subscriptions(payload: SyncRequest, user_id: int = 1,
+                       db: Session = Depends(get_db)):
+    """Bidirectional subscription sync (2026-11-30, C group).
+
+    Direction: neither side is master. Key is the subscription UUID
+    (the client's UUID, stored as ``client_uuid``; backend-created rows
+    resolve by their stable uuid5 ``id``). Conflict rule is
+    last-writer-wins on ``updated_at``: the newer change wins, the loser
+    is reported in ``rejected`` and its winning remote version is
+    returned in ``changes``. Deletion is a tombstone: a deleted change
+    soft-deletes the row (sources removed, ``deleted_at`` set) and the
+    tombstone is returned to other devices until they apply it; a local
+    edit newer than a tombstone resurrects the row (tombstone cleared).
+    A single bad change (unknown frequency, empty name) is rejected
+    individually — it never fails the whole batch or discards the
+    client's other changes. The server never deletes a row outright.
+    """
+    applied: list[str] = []
+    rejected: list[dict] = []
+    # Rows whose remote version won a conflict. Their winning version
+    # is ALWAYS returned in `changes`, even when it is older than
+    # `since`: the client's watermark may already be past the row's
+    # updated_at (server-time watermark + concurrent edits), and
+    # filtering it out would leave the client holding its losing local
+    # value forever — every later push would be rejected again and every
+    # later pull would skip the winner.
+    rejected_targets: list[Subscription] = []
+    id_map: dict[str, str] = {}
+    counts = unread_counts_for_user(db, user_id)
+
+    for change in payload.changes:
+        client_id = (change.id or "").strip()
+        if not client_id:
+            rejected.append({"id": change.id, "reason": "missing id"})
+            continue
+        local_ts = change.change_updated_at()
+        target = resolve_subscription_any(db, user_id, client_id)
+        if target is None:
+            if change.change_is_deleted():
+                # Deleting something the server never had: acknowledge
+                # it so the client can purge its tombstone. No row, no-op.
+                applied.append(client_id)
+                continue
+            title = (change.title or "").strip()
+            if not title:
+                rejected.append({"id": client_id, "reason": "name must not be empty"})
+                continue
+            try:
+                frequency = normalize_frequency(change.updateFrequency) or "daily"
+            except ValueError as e:
+                rejected.append({"id": client_id, "reason": str(e)})
+                continue
+            target = Subscription(user_id=user_id, name=title, kind="feed",
+                                  website_url=(change.websiteURL or "").strip() or None,
+                                  update_frequency=frequency,
+                                  enabled=change.enabled if change.enabled is not None else True,
+                                  client_uuid=client_id)
+            target.updated_at = local_ts
+            db.add(target)
+            db.flush()
+            _apply_feed_url(db, target, change.change_feed_url())
+            if change.category is not None:
+                for src in target.sources:
+                    src.category = change.category.strip() or None
+            id_map[client_id] = subscription_uuid(target.id)
+            applied.append(client_id)
+            continue
+        remote_ts = _row_updated_at(target)
+        if local_ts < remote_ts:
+            rejected.append({"id": client_id, "reason": "remote_newer"})
+            rejected_targets.append(target)
+            continue
+        if change.change_is_deleted():
+            deleted_at = change.change_deleted_at() or local_ts
+            _soft_delete(db, target, deleted_at)
+            applied.append(client_id)
+            continue
+        # Resurrect: a live edit newer than the tombstone clears it.
+        if target.deleted_at is not None:
+            target.deleted_at = None
+            target.enabled = True
+        if change.title is not None:
+            new_name = change.title.strip()
+            if not new_name:
+                rejected.append({"id": client_id, "reason": "name must not be empty"})
+                continue
+            target.name = new_name
+        if change.websiteURL is not None:
+            target.website_url = change.websiteURL.strip() or None
+        if change.updateFrequency is not None:
+            try:
+                target.update_frequency = normalize_frequency(change.updateFrequency) or "daily"
+            except ValueError as e:
+                rejected.append({"id": client_id, "reason": str(e)})
+                continue
+        if change.enabled is not None:
+            target.enabled = change.enabled
+        _apply_feed_url(db, target, change.change_feed_url())
+        if change.category is not None:
+            for src in target.sources:
+                src.category = change.category.strip() or None
+        target.updated_at = local_ts
+        applied.append(client_id)
+    db.commit()
+
+    since = _parse_iso(payload.since)
+    rows = (db.query(Subscription)
+            .filter(Subscription.user_id == user_id).all())
+    rejected_ids = {subscription_uuid(s.id) for s in rejected_targets}
+    remote = [subscription_to_dict(s, unread_count=counts.get(s.id))
+              for s in rows
+              if since is None or _row_updated_at(s) > since
+              or subscription_uuid(s.id) in rejected_ids]
+    return {"applied": applied, "rejected": rejected, "changes": remote,
+            "id_map": id_map,
+            "server_time": _iso(dt.datetime.now(dt.timezone.utc))}

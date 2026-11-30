@@ -6,6 +6,7 @@ are conservative (0.85 title) so distinct papers are not collapsed.
 """
 from __future__ import annotations
 
+import os
 import re
 
 try:
@@ -18,6 +19,30 @@ except ImportError:  # fallback when rapidfuzz is unavailable (tests / minimal e
 
 STOP = set("the a an of and in on for to with from by using via based novel new study".split())
 WORD = re.compile(r"[a-z0-9]+")
+
+# Title-similarity scan pool (2026-11-30, D group): how many most-recently
+# stored papers `ingestion/writer.py` scans for reworded duplicates.
+# Default 2000 (was 500). Configurable without a code change via the
+# DEDUP_SCAN_POOL environment variable, e.g. DEDUP_SCAN_POOL=5000.
+# This is NOT full coverage: a reworded duplicate older than the pool
+# still slips through as a second row. Exact-ID dedup (DOI / PMID /
+# arXiv ID) is a separate, unbounded database lookup and still catches
+# those — see `store_paper`. Invalid values (non-numeric, <= 0) fall
+# back to the default instead of crashing the ingest run.
+DEFAULT_DEDUP_SCAN_POOL = 2000
+DEDUP_SCAN_POOL_ENV_VAR = "DEDUP_SCAN_POOL"
+
+
+def dedup_scan_pool() -> int:
+    """Current title-similarity scan pool size (default 2000)."""
+    raw = os.environ.get(DEDUP_SCAN_POOL_ENV_VAR)
+    if raw is None:
+        return DEFAULT_DEDUP_SCAN_POOL
+    try:
+        value = int(raw.strip())
+    except (ValueError, AttributeError):
+        return DEFAULT_DEDUP_SCAN_POOL
+    return value if value > 0 else DEFAULT_DEDUP_SCAN_POOL
 
 
 def norm_title(title: str) -> str:

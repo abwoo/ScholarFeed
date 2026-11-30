@@ -1,7 +1,7 @@
 """FastAPI entrypoint: Universal Feed Engine + Academic Engine."""
 from fastapi import FastAPI
 
-from api.routers import digests, feeds, health, papers, search, subscriptions
+from api.routers import ai, digests, feeds, health, papers, plugins, search, subscriptions
 
 app = FastAPI(title="ScholarFeed API", version="0.1.0",
               description="Academic Feed Reader backend: Reeder-style reading + Feedly-style subscriptions + Scholar-style tracking. Paper is the core entity.")
@@ -17,6 +17,8 @@ app.include_router(subscriptions.router, prefix="/subscriptions", tags=["subscri
 app.include_router(feeds.router, prefix="/feeds", tags=["feeds"])
 app.include_router(search.router, prefix="/search", tags=["search"])
 app.include_router(digests.router, prefix="/digests", tags=["digests"])
+app.include_router(plugins.router, prefix="/plugins", tags=["plugins"])
+app.include_router(ai.router, prefix="/ai", tags=["ai"])
 
 app.include_router(health.router, prefix="/api/v1")
 app.include_router(papers.router, prefix="/api/v1/papers", tags=["papers"])
@@ -24,6 +26,8 @@ app.include_router(subscriptions.router, prefix="/api/v1/subscriptions", tags=["
 app.include_router(feeds.router, prefix="/api/v1/feeds", tags=["feeds"])
 app.include_router(search.router, prefix="/api/v1/search", tags=["search"])
 app.include_router(digests.router, prefix="/api/v1/digests", tags=["digests"])
+app.include_router(plugins.router, prefix="/api/v1/plugins", tags=["plugins"])
+app.include_router(ai.router, prefix="/api/v1/ai", tags=["ai"])
 
 
 @app.get("/")

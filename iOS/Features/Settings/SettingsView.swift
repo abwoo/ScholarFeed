@@ -41,6 +41,18 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                Section("AI 解读") {
+                    NavigationLink("AI 解读设置", destination: AISettingsView())
+                    Text("AI 解读只在 Reader 里点了“AI 解读”时才跑，不自动跑。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Section("插件") {
+                    NavigationLink("插件") { PluginListView() }
+                }
+                Section("外观") {
+                    NavigationLink("字体与外观") { AppearanceSettingsView() }
+                }
                 Section("订阅来源") {
                     Text("订阅由用户自行添加；OPML 导入/导出在 Feeds 页。")
                         .font(.caption)

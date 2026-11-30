@@ -26,6 +26,11 @@ struct SubscriptionDetailView: View {
     @State private var papers: [Paper] = []
     @State private var isLoading = false
     @State private var loadError: String?
+    /// Scroll restore (2026-11-30, C group): the id of the last paper
+    /// opened in the Reader. When the Reader sheet dismisses
+    /// (`selectedPaper` returns to nil), the list scrolls back to this
+    /// row instead of jumping to the top.
+    @State private var lastOpenedPaperID: String?
 
     // MARK: - Edit sheet state
 
@@ -83,20 +88,32 @@ struct SubscriptionDetailView: View {
                     .buttonStyle(.bordered)
                 }
             } else {
-                List {
-                    ForEach(papers) { paper in
-                        Button {
-                            appState.selectedPaper = paper
-                        } label: {
-                            PaperRowView(paper: paper, isSaved: appState.isSaved(paper))
+                ScrollViewReader { proxy in
+                    List {
+                        ForEach(papers) { paper in
+                            Button {
+                                lastOpenedPaperID = paper.id
+                                appState.selectedPaper = paper
+                            } label: {
+                                PaperRowView(paper: paper, isSaved: appState.isSaved(paper), isRead: appState.isRead(paper))
+                            }
+                            .buttonStyle(.plain)
+                            .id(paper.id)
+                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                            .listRowBackground(Color.clear)
                         }
-                        .buttonStyle(.plain)
-                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                        .listRowBackground(Color.clear)
                     }
-                }
-                .refreshable {
-                    await load()
+                    .refreshable {
+                        await load()
+                    }
+                    .onChange(of: appState.selectedPaper) { _, newValue in
+                        // Reader dismissed: scroll back to the paper that
+                        // was opened. No-op when the row is gone (list
+                        // re-pulled while reading) — scrollTo a missing
+                        // id does nothing.
+                        guard newValue == nil, let id = lastOpenedPaperID else { return }
+                        proxy.scrollTo(id, anchor: .top)
+                    }
                 }
             }
         }

@@ -137,7 +137,7 @@ struct SearchView: View {
                         Section("本地结果") {
                             ForEach(localResults) { scored in
                                 Button { appState.selectedPaper = scored.paper } label: {
-                                    PaperRowView(paper: scored.paper, isSaved: appState.isSaved(scored.paper))
+                                    PaperRowView(paper: scored.paper, isSaved: appState.isSaved(scored.paper), isRead: appState.isRead(scored.paper))
                                 }
                                 .buttonStyle(.plain)
                                 .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
@@ -148,7 +148,7 @@ struct SearchView: View {
                             Section("后端结果") {
                                 ForEach(filteredBackendResults) { paper in
                                     Button { appState.selectedPaper = paper } label: {
-                                        PaperRowView(paper: paper, isSaved: appState.isSaved(paper))
+                                        PaperRowView(paper: paper, isSaved: appState.isSaved(paper), isRead: appState.isRead(paper))
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -213,7 +213,7 @@ private struct SavedSearchResultsView: View {
             } else {
                 ForEach(results) { scored in
                     Button { appState.selectedPaper = scored.paper } label: {
-                        PaperRowView(paper: scored.paper, isSaved: appState.isSaved(scored.paper))
+                        PaperRowView(paper: scored.paper, isSaved: appState.isSaved(scored.paper), isRead: appState.isRead(scored.paper))
                     }
                     .buttonStyle(.plain)
                     .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))

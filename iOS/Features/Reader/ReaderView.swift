@@ -35,6 +35,15 @@ struct ReaderView: View {
     @State private var paperSummary: PaperSummary?
     @State private var isLoadingSummary = false
     @State private var summaryError: String?
+    // AI 解读（2026-11-30，A 组）：只手动触发。点“AI 解读”才跑，没点
+    // 不跑、不自动、不后台跑；结果按论文 id + 引擎缓存进 UserDefaults，
+    // 重复点开直接读缓存，不重复调用、不重复花钱。
+    @State private var aiInterpretation: AIInterpretation?
+    @State private var aiInterpretationEngine: AIEngine?
+    @State private var isLoadingInterpretation = false
+    @State private var interpretationError: String?
+    @State private var isShowingEnginePicker = false
+    @State private var forceRefreshInterpretation = false
     @State private var isShowingSafari = false
     @State private var safariURL: URL?
 
@@ -61,6 +70,7 @@ struct ReaderView: View {
                     }
                     metadataSection
                     aiSummarySection
+                    aiInterpretationSection
                     actionsSection
                     highlightsSection
                 }
@@ -95,7 +105,20 @@ struct ReaderView: View {
             } message: {
                 Text(downloadMessage ?? "")
             }
-            .onAppear { appState.recordRead(paper) }
+            .onAppear {
+                appState.recordRead(paper)
+                loadCachedInterpretation()
+            }
+            .confirmationDialog("选择解读引擎", isPresented: $isShowingEnginePicker, titleVisibility: .visible) {
+                ForEach(AIConfigStore.load().enabledEngines, id: \.self) { engine in
+                    Button(engine.displayName) {
+                        Task { await runInterpretation(engine: engine) }
+                    }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("设备端只做短摘要与关键点；通用 API 模型做结构化深讲。")
+            }
             .task { await loadSummary() }
             .translationTask(translationConfig) { session in
                 let textToTranslate = await MainActor.run { () -> String? in
@@ -231,6 +254,119 @@ struct ReaderView: View {
                 Text(label).font(.subheadline.weight(.semibold))
                 Text(text).font(.body)
             }
+        }
+    }
+
+    // MARK: - AI 解读（手动触发 + 缓存，A 组 2026-11-30）
+    //
+    // - 没点“AI 解读”就不跑：onAppear 只读缓存，不发任何请求。
+    // - 点后按设置里启用的引擎选一条（两条都可关）；只有一条启用时
+    //   直接跑，不再多问一次；两条都关时退回上方的抽取式摘要，不编内容。
+    // - 结果按论文 id + 引擎缓存：重复点开直接显示缓存，不重复调用。
+    // - “重新解读”清掉该引擎的缓存再跑一次（手动，仍不自动）。
+    private var aiInterpretationSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("AI 解读").font(.headline)
+            if isLoadingInterpretation {
+                ProgressView("正在解读…").font(.caption)
+            } else if let interpretation = aiInterpretation {
+                if let engine = aiInterpretationEngine {
+                    Text("引擎：\(engine.displayName) · 依据：\(interpretation.basis == "full_text" ? "全文" : "摘要")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                interpretationFieldRow(label: "研究问题", field: interpretation.researchQuestion)
+                interpretationFieldRow(label: "逻辑链", field: interpretation.logicChain)
+                interpretationFieldRow(label: "方法深讲", field: interpretation.methodDeepDive)
+                interpretationFieldRow(label: "验证方法", field: interpretation.validationMethods)
+                interpretationFieldRow(label: "局限", field: interpretation.limitations)
+                interpretationFieldRow(label: "可借鉴点", field: interpretation.reusablePoints)
+                Text("未拿到全文的字段写“未核实”，不编内容；每条带原文依据。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("重新解读") {
+                    forceRefreshInterpretation = true
+                    isShowingEnginePicker = true
+                }
+                    .buttonStyle(.bordered)
+            } else if let interpretationError {
+                Text(interpretationError).font(.caption).foregroundStyle(.secondary)
+                Button("重试") { isShowingEnginePicker = true }
+                    .buttonStyle(.bordered)
+            }
+            if aiInterpretation == nil && !isLoadingInterpretation && interpretationError == nil {
+                if AIConfigStore.load().enabledEngines.isEmpty {
+                    Text("未启用任何 AI 引擎：上方抽取式摘要仍可用。在设置 → AI 解读里开启一条引擎后可手动解读。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Button("AI 解读") { requestInterpretation() }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func interpretationFieldRow(label: String, field: AIInterpretationField) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.subheadline.weight(.semibold))
+            Text(field.text).font(.body)
+            ForEach(field.quotes, id: \.self) { quote in
+                Text("“\(quote)”").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// 只读缓存，不发请求：onAppear 时调用，所以点开即有旧解读也不花钱。
+    private func loadCachedInterpretation() {
+        let config = AIConfigStore.load()
+        let engines = [config.defaultEngine] + config.enabledEngines
+        for engine in engines {
+            if let cached = AIInterpretationCache.load(paperID: paper.id, engine: engine) {
+                aiInterpretation = cached
+                aiInterpretationEngine = engine
+                return
+            }
+        }
+    }
+
+    private func requestInterpretation() {
+        let engines = AIConfigStore.load().enabledEngines
+        if engines.isEmpty { return } // 文案已在 section 里说明，退回抽取式摘要
+        if engines.count == 1 {
+            Task { await runInterpretation(engine: engines[0]) }
+        } else {
+            isShowingEnginePicker = true
+        }
+    }
+
+    private func runInterpretation(engine: AIEngine) async {
+        if forceRefreshInterpretation {
+            AIInterpretationCache.clear(paperID: paper.id, engine: engine)
+            forceRefreshInterpretation = false
+        }
+        // 缓存命中直接显示，不调用（“重新解读”会先清缓存再调这里）。
+        if let cached = AIInterpretationCache.load(paperID: paper.id, engine: engine) {
+            aiInterpretation = cached
+            aiInterpretationEngine = engine
+            interpretationError = nil
+            return
+        }
+        isLoadingInterpretation = true
+        interpretationError = nil
+        defer { isLoadingInterpretation = false }
+        do {
+            let client = AIClient()
+            let result = try await client.interpret(
+                paper: paper, engine: engine,
+                backendBaseURL: appState.backendBaseURL)
+            AIInterpretationCache.save(result)
+            aiInterpretation = result
+            aiInterpretationEngine = engine
+        } catch {
+            interpretationError = (error as? LocalizedError)?.errorDescription
+                ?? "解读失败：\(error.localizedDescription)"
         }
     }
 

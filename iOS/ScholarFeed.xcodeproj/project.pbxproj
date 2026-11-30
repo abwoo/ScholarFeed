@@ -7,6 +7,16 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		1EC3FF0C76E7C401F9AE8505 /* AIClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = F212494D3F97B3850385BFE7 /* AIClient.swift */; };
+		2B0CF2C64CD0A07DEF6DE197 /* AIConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = D90BC38815B4E930A4FF9705 /* AIConfig.swift */; };
+		8E23ABEE2A21AF491AE1D74E /* AppearanceOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADEA7B9A9FB9882586571395 /* AppearanceOptions.swift */; };
+		965441A281A952E76CA2D7DD /* PluginRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0108971E5A3FDD783B67448E /* PluginRegistry.swift */; };
+		43A5F9E009E43DBB6B4B8BDF /* Plugins.json in Resources */ = {isa = PBXBuildFile; fileRef = B52BD73AFC7ADD32415C5F17 /* Plugins.json */; };
+		573F08E9827651FA71B26BB2 /* StoreBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60311F6EA248AE032AB95A23 /* StoreBackup.swift */; };
+		40EE2801E0C8F2D9FC9E2CEB /* AISettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9A416FF1E944403E71E138C /* AISettingsView.swift */; };
+		DAC32F9FD422FFA3C35B4368 /* AppearanceSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1B5602CF1C9E2CED556185C /* AppearanceSettingsView.swift */; };
+		EE303C36BFBE535524604D26 /* PluginListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC55B5D4E503764D41DE18D1 /* PluginListView.swift */; };
+		BF474FA1FA3EF66ECAF0C392 /* AppearanceOptionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7377FDABAA18BA48124D8AB3 /* AppearanceOptionsTests.swift */; };
 		0A096EC953888EA6EAE5A033 /* Deduplication.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4479E06833094578786C4699 /* Deduplication.swift */; };
 		0C72F66D4CFE5AA008EAEFA6 /* TodayWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85242F28B9C8D05C02B9DC90 /* TodayWidget.swift */; };
 		0C8B18057CD134D90F06E282 /* OPMLParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = 529AFC3643FD02094CA53D67 /* OPMLParser.swift */; };
@@ -94,6 +104,16 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		F212494D3F97B3850385BFE7 /* AIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIClient.swift; sourceTree = "<group>"; };
+		D90BC38815B4E930A4FF9705 /* AIConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIConfig.swift; sourceTree = "<group>"; };
+		ADEA7B9A9FB9882586571395 /* AppearanceOptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppearanceOptions.swift; sourceTree = "<group>"; };
+		0108971E5A3FDD783B67448E /* PluginRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PluginRegistry.swift; sourceTree = "<group>"; };
+		B52BD73AFC7ADD32415C5F17 /* Plugins.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = Plugins.json; sourceTree = "<group>"; };
+		60311F6EA248AE032AB95A23 /* StoreBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoreBackup.swift; sourceTree = "<group>"; };
+		F9A416FF1E944403E71E138C /* AISettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AISettingsView.swift; sourceTree = "<group>"; };
+		B1B5602CF1C9E2CED556185C /* AppearanceSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppearanceSettingsView.swift; sourceTree = "<group>"; };
+		CC55B5D4E503764D41DE18D1 /* PluginListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PluginListView.swift; sourceTree = "<group>"; };
+		7377FDABAA18BA48124D8AB3 /* AppearanceOptionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppearanceOptionsTests.swift; sourceTree = "<group>"; };
 		08D553BB2CAE61BF0037114D /* APIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIClient.swift; sourceTree = "<group>"; };
 		0D5B0AF4422A721C0F1ED585 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		10C20C40EDFAA2C8558306C8 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -137,6 +157,9 @@
 			isa = PBXGroup;
 			children = (
 				14A7E03FC751B54C9B511B24 /* SettingsView.swift */,
+				F9A416FF1E944403E71E138C /* AISettingsView.swift */,
+				B1B5602CF1C9E2CED556185C /* AppearanceSettingsView.swift */,
+				CC55B5D4E503764D41DE18D1 /* PluginListView.swift */,
 			);
 			path = Settings;
 			sourceTree = "<group>";
@@ -202,6 +225,7 @@
 			isa = PBXGroup;
 			children = (
 				83FD164265589FB1B5705570 /* ScholarFeedTests.swift */,
+				7377FDABAA18BA48124D8AB3 /* AppearanceOptionsTests.swift */,
 			);
 			path = Tests;
 			sourceTree = "<group>";
@@ -225,6 +249,12 @@
 				37C9EA6731DA3D4085762E45 /* SearchEngine.swift */,
 				42C55B643FE038E02919EAAC /* SharedDigestStore.swift */,
 				8082AA0545E2D1782AB14C6B /* UUIDv5.swift */,
+				F212494D3F97B3850385BFE7 /* AIClient.swift */,
+				D90BC38815B4E930A4FF9705 /* AIConfig.swift */,
+				ADEA7B9A9FB9882586571395 /* AppearanceOptions.swift */,
+				0108971E5A3FDD783B67448E /* PluginRegistry.swift */,
+				B52BD73AFC7ADD32415C5F17 /* Plugins.json */,
+				60311F6EA248AE032AB95A23 /* StoreBackup.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -437,6 +467,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				DC8E8F1A4937B04E734A0EFC /* Assets.xcassets in Resources */,
+				43A5F9E009E43DBB6B4B8BDF /* Plugins.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -455,6 +486,9 @@
 				CF3D33EB8B57F91D190819A9 /* SearchEngine.swift in Sources */,
 				564D4FF57D6BDBE3C577EDD4 /* SharedDigestStore.swift in Sources */,
 				74F73E8C0C1D0D3F7C0040BD /* UUIDv5.swift in Sources */,
+				8E23ABEE2A21AF491AE1D74E /* AppearanceOptions.swift in Sources */,
+				573F08E9827651FA71B26BB2 /* StoreBackup.swift in Sources */,
+				BF474FA1FA3EF66ECAF0C392 /* AppearanceOptionsTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -517,6 +551,14 @@
 				2F96EF74CBBF6D9AD3CEE738 /* Store.swift in Sources */,
 				F3D89328678E0389EDA11ECA /* TodayView.swift in Sources */,
 				1881823E7B421CB2AB6AA0F4 /* UUIDv5.swift in Sources */,
+				1EC3FF0C76E7C401F9AE8505 /* AIClient.swift in Sources */,
+				2B0CF2C64CD0A07DEF6DE197 /* AIConfig.swift in Sources */,
+				8E23ABEE2A21AF491AE1D74E /* AppearanceOptions.swift in Sources */,
+				965441A281A952E76CA2D7DD /* PluginRegistry.swift in Sources */,
+				573F08E9827651FA71B26BB2 /* StoreBackup.swift in Sources */,
+				40EE2801E0C8F2D9FC9E2CEB /* AISettingsView.swift in Sources */,
+				DAC32F9FD422FFA3C35B4368 /* AppearanceSettingsView.swift in Sources */,
+				EE303C36BFBE535524604D26 /* PluginListView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

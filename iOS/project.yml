@@ -57,6 +57,15 @@ targets:
     sources:
       - path: Widgets
       - path: Core
+        # AIConfig/AIClient touch KeychainHelper (Persistence), which the
+        # extensions do not compile; keep them app-target only.
+        # PluginRegistry is excluded too, matching the committed
+        # .xcodeproj (extensions never use plugins; its catalogue file
+        # is not in the extension bundle either).
+        excludes:
+          - AIConfig.swift
+          - AIClient.swift
+          - PluginRegistry.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.abwoo.scholarfeed.widgets
@@ -67,6 +76,10 @@ targets:
     sources:
       - path: Extensions/ShareExtension
       - path: Core
+        excludes:
+          - AIConfig.swift
+          - AIClient.swift
+          - PluginRegistry.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.abwoo.scholarfeed.share
@@ -79,6 +92,17 @@ targets:
       # Core sources are compiled directly into the test bundle (no @testable
       # import of the app target): the tests cover pure logic only.
       - path: Core
+        # Must match the committed .xcodeproj: AIConfig touches
+        # KeychainHelper (Persistence) and AIClient depends on it, and
+        # neither is in this target — without these excludes a fresh
+        # `xcodegen generate` adds them and the test bundle fails to
+        # compile (independent check 2026-11-30). PluginRegistry is
+        # Foundation-only but the committed project keeps it out of the
+        # test bundle too, so exclude it as well to keep regen faithful.
+        excludes:
+          - AIConfig.swift
+          - AIClient.swift
+          - PluginRegistry.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.abwoo.scholarfeed.tests
