@@ -136,15 +136,30 @@ struct AbstractView: View {
     var translationError: String?
     var isTranslating: Bool
     var onTranslate: () -> Void
+    // Select-to-highlight (UITextView bridge): the abstract renders in
+    // HighlightableAbstractView when these are supplied, so a selection
+    // saves straight to SwiftData. Nil callbacks keep the plain Text.
+    var highlights: [Highlight] = []
+    var onHighlightSelected: ((NSRange, String) -> Void)? = nil
+    var onTapHighlight: ((Highlight) -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("摘要").font(.headline)
             if let abstract, !abstract.isEmpty {
-                Text(abstract)
-                    .font(SFFont.abstract)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
+                if let onHighlightSelected {
+                    HighlightableAbstractView(
+                        text: abstract,
+                        highlights: highlights,
+                        onHighlightSelected: onHighlightSelected,
+                        onTapHighlight: { highlight in onTapHighlight?(highlight) }
+                    )
+                } else {
+                    Text(abstract)
+                        .font(SFFont.abstract)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
             } else {
                 Text("暂无摘要。").font(SFFont.abstract).foregroundStyle(.secondary)
             }
@@ -259,7 +274,7 @@ struct HighlightEditorView: View {
                 }
                 .buttonStyle(.bordered)
                 .font(.caption)
-                Text("在摘要里长按选中文字、复制后点这里粘贴。")
+                Text("备用：摘要里选不中的文字可从这里粘贴。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Text("笔记").font(.headline)
@@ -276,7 +291,7 @@ struct HighlightEditorView: View {
             .padding(4)
             .background(SFColor.tertiaryBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             if trimmedText.isEmpty {
-                Text("摘录为空时无法保存：先输入或粘贴一段文字。")
+                Text("摘录为空时无法保存。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             HStack {

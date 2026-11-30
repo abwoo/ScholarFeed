@@ -230,14 +230,23 @@ struct Highlight: Identifiable, Codable, Hashable, Sendable {
     var note: String?
     var color: HighlightColor
     var createdAt: Date
+    // UTF-16 offset/length of the selection in the source text
+    // (UITextView bridge, 2026-11-30): where the yellow background goes.
+    // Nil for rows saved before the bridge (copy/paste path) — those
+    // resolve by searching for `text` instead. Storing the text as well
+    // keeps a highlight resolvable even when the range no longer matches.
+    var rangeLocation: Int? = nil
+    var rangeLength: Int? = nil
 
-    init(id: UUID = UUID(), paperID: String, text: String, note: String? = nil, color: HighlightColor = .yellow, createdAt: Date = Date()) {
+    init(id: UUID = UUID(), paperID: String, text: String, note: String? = nil, color: HighlightColor = .yellow, createdAt: Date = Date(), rangeLocation: Int? = nil, rangeLength: Int? = nil) {
         self.id = id
         self.paperID = paperID
         self.text = text
         self.note = note
         self.color = color
         self.createdAt = createdAt
+        self.rangeLocation = rangeLocation
+        self.rangeLength = rangeLength
     }
 }
 

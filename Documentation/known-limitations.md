@@ -13,7 +13,7 @@
 | # | 事项 | 需要什么 | 闭合条件 |
 |---|---|---|---|
 | 1 | iOS 编译 | Mac + Xcode 26（`cd iOS && xcodegen generate`，需先 `brew install xcodegen`） | `⌘R` 跑起来、`⌘U` 跑通 iOS 测试（4 组）。**用户已在 Mac 上编过（2026-11-30），编译无 bug**，9 处修复已合并进仓库（含 `ScholarFeed.xcodeproj`）；本轮改动后需重新编译一次 |
-| 2 | iPhone 真机验证 | 真机 + 开发者账号（免费个人账号可先跑通调试） | 真机走查 Today → Feeds → Reader 全流程，确认 (14)；**并复核本轮真机反馈修复**：空状态 → 导 OPML → 建分类/删订阅 → 点“值得精读”进 Reader → Library 四项点进详情 → 搜索保存/删除检索；**再复核 Reader 真机反馈轮（2026-11-30，见 §4g）**：点文章进 Reader 看转圈与标题摘要 → 点 ••• 逐个试离线下载/阅读 PDF/打开原文 → 选中一段文字做高亮、写笔记、重启后检查还在不在；**再复核日常 RSS 审计轮**：加订阅 → 刷新 → 看未读 → 点文章 → 标已读 → 收藏 → 搜索 → 重启后检查（订阅/分类/已读/收藏/保存检索/折叠状态都在） |
+| 2 | iPhone 真机验证 | 真机 + 开发者账号（免费个人账号可先跑通调试） | 真机走查 Today → Feeds → Reader 全流程，确认 (14)；**并复核本轮真机反馈修复**：空状态 → 导 OPML → 建分类/删订阅 → 点“值得精读”进 Reader → Library 四项点进详情 → 搜索保存/删除检索；**再复核 Reader 真机反馈轮（2026-11-30，见 §4g）**：点文章进 Reader 看转圈与标题摘要 → 点 ••• 逐个试离线下载/阅读 PDF/打开原文 → 选中一段文字做高亮、写笔记、重启后检查还在不在；**再复核日常 RSS 审计轮**：加订阅 → 刷新 → 看未读 → 点文章 → 标已读 → 收藏 → 搜索 → 重启后检查（订阅/分类/已读/收藏/保存检索/折叠状态都在）；**再复核插件找不到修复轮（2026-11-30，见 §4h）**：打开设置找插件 → 看到三个 → 开关删除各试一次 → 重启后端与 App 后检查还在 → 看各页面小字是不是干净了 → Reader 里长按选中摘要文字点“高亮”，文本变黄，点黄字写笔记、重启后还在 |
 | 3 | `docker compose up` | 有 docker 的机器；`cp Infrastructure/.env.example Infrastructure/.env`（只填占位，不写真实 Key） | `docker compose up --build`，四服务（api / worker / postgres / redis）健康 |
 | 4 | 后端真实启动 + 建表懒加载验证 | 同 3；Postgres 就绪 | `curl localhost:8000/health` 200；`GET /feeds/` 200 且建表已由首次 DB 请求自动完成（`api/deps.py` 懒加载，只在 SQLite 上测过，Postgres 上须复核一次）；`seed_demo.py --write` 跑一次并核对入库 5 条 |
 | 5 | Celery beat 实跑 | 同 3；Redis 就绪 | beat 启动后 08:30 日报真实生成且 `Digest` 行入库；`poll_tier1` 每小时轮询有日志；`feed-health-6h` 每 6 小时扫一遍已启用订阅源并写 `FeedHealth`（2026-11-30 后端接线轮新增，可用 `POST /health/feeds/check` 手动触发验证） |
@@ -131,6 +131,25 @@ iOS 只做静态检查（括号平衡 + 引用核对；本机无 Xcode，未编�
 - ••• 菜单没反应：Reader 原先根本没有 ••• 菜单，三个操作是正文下方的内联按钮，且各有静默失败路径——下载无 PDF 时 `guard` 失败直接 `return`；PDF 的 sheet 在 URL 为空时是空白页；Safari 的 sheet 同理；DOI 含非法字符时 `URL(string:)` 返回 nil 静默跌回。修法：工具栏加真的 `ellipsis.circle` 菜单（离线下载/阅读 PDF/打开原文/删除已下载），每个操作先校验再执行（无 PDF、无原文链接、链接无效都弹中文原因）；DOI 先做路径百分号编码；下载有“正在下载 PDF…”进度，成功/失败都弹提示；两个 sheet 再也不许是空白页（无 URL 时显示中文原因）。三个操作仍保留在原内联区的是分享/导出 BibTeX/RIS 与 Zotero 说明，不再重复放下载/PDF/原文按钮。
 - 高亮与笔记乱：摘录只能手打（正文不可选中，选中建高亮的流程不存在）、笔记只能建不能改不能删、保存用 `try?` 静默吞错；`PaperNote` 模型在 `Models.swift` 里存在，但无任何 UI 与 Store 引用，整篇笔记功能根本不存在。修法：拆成 `HighlightRowView`（摘录与笔记分开展示、可编辑、可删除）/ `HighlightEditorView`（`TextEditor` 正常输入换行、占位文案、剪贴板粘贴入口——SwiftUI 读不到 Text 的选中文本，剪贴板是选中后建高亮的真实桥梁）/ `PaperNoteEditorView`；补 `StoredPaperNote`（`paperID` 唯一，一篇一条笔记）+ `Store.savePaperNote` / `deletePaperNote` / `fetchPaperNote` 与 `updateHighlight` / `deleteHighlight`，并注册进 `ScholarFeedApp` 的 Schema（轻量迁移，新表）；保存失败给中文原因。高亮仍走 SwiftData（`StoredHighlight`），重启后还在。
 - 回归测试：`Backend/tests/test_reader_static.py` 新增 9 个（括号平衡、超时/失败态/重试、组件与兜底、••• 菜单与校验文案、高亮笔记组件与编辑删除、笔记持久化、引用核对、禁令 grep）。全量 `./run_tests.sh` **282 passed**（原 273 + 新增 9），iOS 只做静态检查，未在本机编译（本机无 Xcode）。仍需用户真机复核：点文章进 Reader 看转圈与标题摘要 → 点 ••• 逐个试离线下载/阅读 PDF/打开原文 → 选中一段文字做高亮、写笔记、重启后检查还在不在（见 §1 第 2 行）。
+
+## 4h. 插件找不到 + 清小字 + 选中即高亮（2026-11-30，只做静态检查，需用户在 Mac 上重新编译 + 真机复核）
+
+用户在真机上找过：插件入口找不到，列表里也没有 Exa 等三个，跟没做一样。逐项核实，四个根因全部属实：
+
+- (a) 入口埋在设置页第 4 个 Section 里，行上只写“插件”两个字、无数量、无状态，滑过去就错过；设置页标题还是英文 "Settings"。修法：插件行提到设置页顶部第一个 Section，带数量角标（如“3 个插件”，从列表回设置时重读），标题改成中文“设置”。
+- (b) 清单加载静默失败：`PluginRegistry.loadCatalogue()` 用 `Bundle.main.url` 找 `Plugins.json`，找不到或解析失败就返回 `[]`，列表只显示“暂无插件”，用户分不清是没做还是加载失败。修法：代码里内置三条插件记录作 fallback（与 `Plugins.json` 内容一致：Exa / Obsidian / Zotero），加载失败时显示这三条，并在列表里明确显示一句错误原因；`loadCatalogue()` 改成返回 `(plugins, error)`。
+- (c) `refreshFromBackend()` 破坏性合并：后端列表整体替换本地列表（自定义插件除外），后端一出问题或返回空列表就可能把本地列表冲掉；本地已删的插件也会被后端复活。修法：抽成 `mergeBackendPlugins()`——后端只许合 enabled / connected 状态、加本机没见过的行，永不删本地插件、永不把本地列表替换成空、永不复活本地已删的插件；空后端列表只记一条原因，本地原样不动。
+- (d) 后端插件状态只存进程内存（`Backend/plugins/store.py` 开头已写明），重启后端恢复成三个插件全部关闭、无 Key。修法：新建 `plugin_records` 表（`Backend/models.py` 的 `PluginRecord`，`create_all` 覆盖），安装 / 启用 / 关闭 / 删除 / 自定义插件 / 非敏感 config 全部写表，重启后从表里恢复；Key 仍然只存环境变量 / 进程内存，表里没有 Key 列。`reset_plugin_store()` 改成清表 + 重建；“删光全部插件后重载仍为空”与“空表首次启动才播种”都钉了测试（按表是否新建判断，不按行数判断）。
+
+iOS 端状态已核实：删除 / 开关 / 断开走 UserDefaults overrides（`PluginRegistry`），新开一个实例（模拟重启）后状态还在，有 XCTest 覆盖。另：界面上不再写“内置插件”四个字——“插件清单”“全部插件已安装”，就当先提供了 3 个，用户可不用、可删除。
+
+小字清理：全库 `.font(.caption)` 93 处逐项过完，删 11 处、其余 82 处留。删的是解释性 / 开发者口吻 / 重复说明：设置页 AI 解读与关于的 footer、订阅来源整 Section、插件列表顶部长说明与自定义 footer、外观两处 footer 与预览说明、AI 设置两处说明、订阅编辑的 id 说明、搜索页已保存检索 footer、Reader 里抽取式摘要说明、“未拿到全文写未核实”说明、Zotero 跳转绕弯说明、付费墙说明；其余全部缩成一句最短的必要提示。留的是数据性小字（来源、日期、作者、状态徽标、未读数、上次检查时间）与必要的失败原因、空状态指引、操作反馈。被删文案在代码里无残留（`Backend/tests/test_plugin_fix_static.py` grep 钉死）。
+
+选中即高亮（用户 2026-11-30 已定，取代复制粘贴桥梁）：摘要改走 UITextView 桥接（新文件 `iOS/Features/Reader/HighlightTextView.swift`，`UIViewRepresentable`）：长按选中一段文字，系统菜单里点“高亮”就直接存成高亮（paperID + 选中文本 + UTF-16 偏移量，存 `Highlight` / `StoredHighlight` 新加的 `rangeLocation` / `rangeLength` 可选列，轻量迁移加列，旧行无偏移量时按文本搜索定位），文本里即时渲染黄色底色；点已有高亮打开编辑器看摘录、写笔记、删除。复制粘贴编辑器留作备用，但 UI 不再教用户走旧路。范围：摘要 only——翻译仍是 SwiftUI Text，全文在 PDF 阅读器里、不是可选中文本，Reader 里没有别的正文可桥接。
+
+再检查另查出并修掉的问题：`iOS/Features/Reader/ReaderComponents.swift` 是磁盘上有、pbxproj 里没有的唯一 Swift 文件（f8f703a 轮新增时漏注册），本轮已注册进 pbxproj；同时 `PluginRegistry.swift` 补进 Tests target（`project.yml` 的 Tests excludes 删掉这一项，`iOS/Tests/PluginRegistryTests.swift` 新增 8 个 XCTest 覆盖 fallback、非破坏合并与 overrides 重启还在）——§4f 里“Tests target 排除 PluginRegistry.swift”那句已过期，以本节为准。另：`§4g` 里“剪贴板是选中后建高亮的真实桥梁”那句已过期，以本节的桥接为准。
+
+回归测试：`Backend/tests/test_plugin_fix_static.py` 新增 10 个（入口可达、无“内置插件”文案、fallback、非破坏合并、后端持久化、已删小字无残留、必要小字还在、桥接接线、pbxproj 注册、括号平衡）；`Backend/tests/test_plugins.py` 新增 5 个（重启后状态恢复、删除持久化、reset 清表重建、Key 永不进表、删光后仍为空）；`Backend/tests/test_db_init.py` 加 `plugin_records` 建表断言。全量 `./run_tests.sh` **297 passed**（原 282 + 新增 15），iOS 只做静态检查，未在本机编译（本机无 Xcode）。真机复核见 §1 第 2 行；桥接另有两个编译风险点需在 Mac 上先看：`Coordinator` 标了 `@MainActor`（若报隔离错误，摘掉该标注即可）、`buildMenu(with:)` 的“高亮”菜单项是否随选中出现。
 
 ## 7. 日常 RSS 对照审计（2026-11-30，4 组并行只读审计 + 4 组并行修复）
 

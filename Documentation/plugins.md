@@ -25,18 +25,18 @@
 - 后端：`Backend/plugins/registry.json`（`Backend/plugins/registry.py` 加载）
 - iOS：`iOS/Core/Plugins.json`（`iOS/Core/PluginRegistry.swift` 加载）
 
-加一个内置插件只需在两个 JSON 里加一条记录，字段名保持一致；
+加一个插件只需在两个 JSON 里加一条记录，字段名保持一致；
 删一条记录即下架。用户安装的插件状态（开关、配置、自定义插件、
-删掉的内置插件）存在本地：后端是进程内存（见下），iOS 是 UserDefaults。
+删掉的插件）存在本地：后端是 `plugin_records` 表（见下），iOS 是 UserDefaults。
 
 ## 增删开关
 
 每张卡片显示名字、能干什么、接没接上、开还是关。
 
-- **新增**：从内置清单选一个点「添加」，或填名字、类型、入口地址
+- **新增**：从插件清单选一个点「添加」，或填名字、类型、入口地址
   自定义加一个。重复名字加不上（后端报 409）。
 - **删除**：卡片上的「删除」，确认后移除；已保存的 Key 一并清除。
-  删掉的内置插件可以从清单里重新添加。
+  删掉的插件可以从清单里重新添加。
 - **开启 / 关闭**：卡片上的开关。开启一个没接上的插件不会假装
   能用，卡片会显示未连接的原因（见下）。
 - **断开**：清除已保存的 Key，插件留在列表里，状态变回未连接。
@@ -121,17 +121,22 @@
 
 ## 没做的事
 
-- 插件状态后端只存进程内存：重启后端后恢复为三个内置插件、全部
-  关闭、无 Key、无配置。持久化需要一张插件表与一次迁移，不在本轮做。
+- 插件状态持久化已做（2026-11-30 插件找不到修复轮）：后端写
+  `plugin_records` 表（`Backend/models.py` 的 `PluginRecord`），安装 /
+  开关 / 删除 / 自定义插件 / 非敏感配置全部写表，重启后端后从表里
+  恢复；表里没有 Key 列，粘贴的 Key 仍只存进程内存或环境变量。
+  iOS 端删除 / 开关 / 配置走 UserDefaults overrides，重启后还在；
+  清单加载失败时用代码里的三条记录兜底，列表永不为空；后端列表
+  合并是非破坏性的——只合 enabled / connected 状态，永不删本地
+  插件、永不把本地列表替换成空、永不复活用户已删的插件。
 - 没有插件市场、没有远程加载代码：自定义插件只是记录，不会执行。
 - iOS 端没有编译验证：本机无 Xcode/Swift 工具链，`PluginRegistry.swift`
   与 `PluginListView.swift` 按仓库既有模式（AppState 的 `@Observable`
   写法、KeychainHelper、@AppStorage）手写并逐行自查，需在 Mac 上
   Xcode 编译通过后再合入；另需确认 `iOS/Core/Plugins.json` 已进
   Copy Bundle Resources。
-- `SettingsView.swift`、`AppState.swift`、`Store.swift` 未改动。
-  插入入口的三行代码见协调人手里的合并说明（在 `SettingsView` 的
-  Form 里加 `NavigationLink("插件") { PluginListView() }`）。
+- 入口：Today 工具栏齿轮 → 设置 → 顶部「插件」行（带数量，如“3 个插件”）
+  → 插件列表。设置页标题是中文「设置」。
 
 ## 无真实 Key 核查
 

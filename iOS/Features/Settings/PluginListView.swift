@@ -25,10 +25,10 @@ struct PluginListView: View {
 
     var body: some View {
         List {
-            Section {
-                Text("插件只做清单里的适配器：搜索、正文抓取、笔记导出、保存引用。不加载、不运行任意第三方代码。API Key 由你在各服务官网创建后粘贴进来，只存钥匙串。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            // Catalogue load failure is shown, not swallowed: the list
+            // still shows the 3 fallback plugins, and this line says why.
+            if let catalogueError = registry.catalogueError {
+                Section { Text(catalogueError).font(.caption).foregroundStyle(.secondary) }
             }
             if let lastError = registry.lastError {
                 Section { Text(lastError).font(.caption).foregroundStyle(.secondary) }
@@ -37,7 +37,7 @@ struct PluginListView: View {
                 if registry.plugins.isEmpty {
                     ContentUnavailableView("暂无插件",
                                            systemImage: "puzzlepiece",
-                                           description: Text("点右上角添加，从内置清单选一个，或自定义加一个。"))
+                                           description: Text("点右上角添加，从插件清单选一个，或自定义加一个。"))
                 }
                 ForEach(registry.plugins) { plugin in
                     PluginCardView(plugin: plugin, registry: registry,
@@ -186,7 +186,7 @@ private struct PluginCardView: View {
     private var keySection: some View {
         VStack(alignment: .leading, spacing: 6) {
             if plugin.hasKey {
-                Text("Key 已保存到钥匙串（不回显）。重新粘贴可替换。")
+                Text("Key 已保存，不回显；重新粘贴可替换。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -268,9 +268,9 @@ private struct AddPluginSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("内置清单") {
+                Section("插件清单") {
                     if registry.availableBuiltins.isEmpty {
-                        Text("内置插件已全部安装。").font(.caption).foregroundStyle(.secondary)
+                        Text("全部插件已安装。").font(.caption).foregroundStyle(.secondary)
                     }
                     ForEach(registry.availableBuiltins) { plugin in
                         HStack {
@@ -326,11 +326,6 @@ private struct AddPluginSheet: View {
                     }
                     .disabled(customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                               || customEntryURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                Section {
-                    Text("自定义插件只记录名字、类型与入口地址，不加载、不运行第三方代码。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("添加插件")

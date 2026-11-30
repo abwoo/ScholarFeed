@@ -74,9 +74,6 @@ struct AISettingsView: View {
                 LabeledContent("模型名", value: storedModel.isEmpty ? "未配" : "已配")
                 LabeledContent("API Key", value: hasAPIKey ? "已配（存于钥匙串）" : "未配")
                 LabeledContent("通用 API 模型", value: isAPIConfigured ? "可用" : "未配齐")
-                Text("不写死任何一家模型：Base URL 指向任意 OpenAI 兼容端点即可，Key 只存本机钥匙串，不上传、不进代码。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
             Section("引擎") {
                 Toggle("设备端（Apple Intelligence）", isOn: $storedOnDeviceEnabled)
@@ -99,10 +96,7 @@ struct AISettingsView: View {
                 }
             }
             Section("说明") {
-                Text("解读只在 Reader 里点“AI 解读”时手动触发，不自动跑、不后台跑。结果按论文与引擎缓存，重复点开不重复调用、不重复花钱；换引擎或点“重新解读”才会再次调用。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text("设备未配 Key 但配了后端时，通用 API 模型走后端 /ai/interpret（后端用自己的环境变量 Key）；设备端不需要 Key。")
+                Text("解读只手动触发，结果按论文与引擎缓存，不重复调用。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

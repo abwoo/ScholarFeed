@@ -34,6 +34,10 @@ import SafariServices
 ///    HighlightRowView / HighlightEditorView / PaperNoteEditorView，
 ///    摘录与笔记分开展示、可编辑、可删除，全部走 SwiftData
 ///    （StoredHighlight / StoredPaperNote），保存失败会报错。
+///    选中即高亮轮（2026-11-30）：摘要改走 UITextView 桥接
+///    （HighlightTextView.swift），长按选中、点菜单里的“高亮”就
+///    直接存（paperID + 选中文本 + 偏移量），文本里即时变黄；点
+///    已有高亮可看摘录、写笔记、删除。复制粘贴编辑器留作备用。
 struct ReaderView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.modelContext) private var modelContext
@@ -112,7 +116,12 @@ struct ReaderView: View {
                         translatedAbstract: translatedAbstract,
                         translationError: translationError,
                         isTranslating: isTranslating,
-                        onTranslate: { triggerTranslation() }
+                        onTranslate: { triggerTranslation() },
+                        highlights: highlights,
+                        onHighlightSelected: { range, text in
+                            saveHighlightFromSelection(range: range, text: text)
+                        },
+                        onTapHighlight: { highlight in editingHighlight = highlight }
                     )
                     PaperMetaView(paper: paper)
                     aiSummarySection
@@ -281,9 +290,6 @@ struct ReaderView: View {
                 summaryRow(label: "方法", text: summary.method)
                 summaryRow(label: "结果", text: summary.result)
                 summaryRow(label: "局限", text: summary.limitations)
-                Text("抽取式摘要，仅复用摘要中的原句，未读全文，不调用外部模型。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             case .failed(let reason):
                 Text(reason).font(.caption).foregroundStyle(.secondary)
                 Button("重试") { Task { await loadSummary() } }
@@ -326,9 +332,6 @@ struct ReaderView: View {
                 interpretationFieldRow(label: "验证方法", field: interpretation.validationMethods)
                 interpretationFieldRow(label: "局限", field: interpretation.limitations)
                 interpretationFieldRow(label: "可借鉴点", field: interpretation.reusablePoints)
-                Text("未拿到全文的字段写“未核实”，不编内容；每条带原文依据。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
                 Button("重新解读") {
                     forceRefreshInterpretation = true
                     isShowingEnginePicker = true
@@ -452,7 +455,7 @@ struct ReaderView: View {
             } else if localPDFURL != nil {
                 Text("已下载，可离线阅读。").font(.caption).foregroundStyle(.secondary)
             } else if paper.pdfUrl == nil {
-                Text("这篇论文没有提供 PDF，无法离线下载或阅读 PDF。")
+                Text("这篇论文没有提供 PDF。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if articleURL != nil {
@@ -462,7 +465,7 @@ struct ReaderView: View {
                         .font(.caption)
                 }
             } else {
-                Text("无原文链接。付费论文请通过机构权限或 OA 入口访问，本应用不绕过付费墙。")
+                Text("无原文链接。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -477,9 +480,6 @@ struct ReaderView: View {
             }
             Link("在 Zotero 官网查看导入说明", destination: URL(string: "https://www.zotero.org/")!)
                 .font(.caption)
-            Text("Zotero 跳转：用上方“导出 BibTeX”经分享菜单发送到 Zotero App；本应用不代登 Zotero 账号。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
     }
 
@@ -491,7 +491,7 @@ struct ReaderView: View {
                 Button("添加") { isAddingHighlight = true }
             }
             if highlights.isEmpty {
-                Text("暂无高亮。在摘要里长按选中文字、复制后点“添加”，从剪贴板粘贴为摘录。")
+                Text("暂无高亮。长按选中摘要里的文字，点“高亮”即可保存。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             ForEach(highlights) { highlight in
@@ -590,6 +590,25 @@ struct ReaderView: View {
     }
 
     // MARK: - Highlights & notes（全部走 SwiftData，保存失败会报错）
+
+    /// Select-to-highlight (UITextView bridge): the bridge hands back the
+    /// UTF-16 range the user selected plus the text itself. The range is
+    /// stored so the yellow background lands on exactly the selected
+    /// words (and survives relaunch); the text is stored too, so a
+    /// highlight still resolves when the range no longer matches. An
+    /// identical highlight on the same range is not stacked twice.
+    private func saveHighlightFromSelection(range: NSRange, text: String) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if highlights.contains(where: { $0.text == text && $0.rangeLocation == range.location }) { return }
+        let highlight = Highlight(paperID: paper.id, text: text,
+                                  rangeLocation: range.location, rangeLength: range.length)
+        modelContext.insert(StoredHighlight(highlight: highlight))
+        do {
+            try modelContext.save()
+        } catch {
+            noticeMessage = "高亮保存失败：\(error.localizedDescription)，请重试。"
+        }
+    }
 
     private func saveHighlight(text: String, note: String?) {
         let highlight = Highlight(paperID: paper.id, text: text, note: note)

@@ -20,13 +20,18 @@ FAKE_KEY = "test-key-not-real-12345"
 
 
 @pytest.fixture(autouse=True)
-def fresh_store(monkeypatch):
+def fresh_store(monkeypatch, tmp_path):
+    # Every test gets its own throwaway SQLite file: install / enable /
+    # delete / config write through to the plugin_records table there,
+    # never to the app's real database file.
+    store.configure_database(f"sqlite:///{tmp_path}/plugins.db")
     store.reset_plugin_store()
     monkeypatch.delenv("EXA_API_KEY", raising=False)
     monkeypatch.delenv("ZOTERO_API_KEY", raising=False)
     monkeypatch.delenv("ZOTERO_USER_ID", raising=False)
     yield
     store.reset_plugin_store()
+    store.configure_database(None)
 
 
 @pytest.fixture()
@@ -226,7 +231,85 @@ def test_obsidian_vault_config_connects_it(client):
                        json={"config": {}}).status_code == 404
 
 
-# --- 5. Exa adapter (mocked httpx) ---
+# --- 8. Persistence: restart restores state from plugin_records ---
+
+def test_state_survives_backend_restart(client):
+    """Regression (plugin fix round 2026-11-30): installed state used to
+    live in process memory only, so a backend restart reset everything
+    to the three builtins, disabled, no config. Now enable + config +
+    a custom plugin survive a restart, simulated here by dropping the
+    in-memory cache and re-reading the same database file."""
+    assert client.post("/plugins/exa/enable").json()["enabled"] is True
+    assert client.post("/plugins/obsidian/config",
+                       json={"config": {"vault": "我的笔记库"}}).json()["connected"] is True
+    r = client.post("/plugins/", json={"name": "自备搜索", "type": "search",
+                                       "entry_url": "https://example.org"})
+    assert r.status_code == 201
+    store.reload_from_db()
+    plugins = client.get("/plugins/").json()["plugins"]
+    by_id = {p["id"]: p for p in plugins}
+    assert len(plugins) == 4
+    assert by_id["exa"]["enabled"] is True
+    assert by_id["obsidian"]["config"] == {"vault": "我的笔记库"}
+    assert by_id["obsidian"]["connected"] is True
+    # A Chinese name has no ASCII letters, so the id is a generated
+    # "custom-<hex>" slug: assert on the name, not the id.
+    assert any(p["name"] == "自备搜索" for p in plugins)
+
+
+def test_delete_survives_backend_restart(client):
+    assert client.delete("/plugins/zotero").status_code == 200
+    store.reload_from_db()
+    ids = [p["id"] for p in client.get("/plugins/").json()["plugins"]]
+    assert "zotero" not in ids
+    assert len(ids) == 2
+    # And reinstall still works after the reload.
+    assert client.post("/plugins/", json={"builtin_id": "zotero"}).status_code == 201
+    store.reload_from_db()
+    assert "zotero" in [p["id"] for p in client.get("/plugins/").json()["plugins"]]
+
+
+def test_reset_clears_table_and_reseeds_three_builtins(client):
+    client.post("/plugins/", json={"name": "自备搜索", "type": "search",
+                                   "entry_url": "https://example.org"})
+    client.post("/plugins/exa/enable")
+    assert len(client.get("/plugins/").json()["plugins"]) == 4
+    store.reset_plugin_store()
+    plugins = client.get("/plugins/").json()["plugins"]
+    assert [p["id"] for p in plugins] == ["exa", "obsidian", "zotero"]
+    assert all(p["enabled"] is False for p in plugins)
+
+
+def test_pasted_key_is_never_written_to_the_table(client):
+    """A pasted key lives in process memory only: after disconnect +
+    reload, the plugin is unconnected, and no row in plugin_records
+    contains the key value (nor is there any key column to hold it)."""
+    from sqlalchemy import inspect as sa_inspect
+    r = client.post("/plugins/", json={"builtin_id": "exa", "api_key": FAKE_KEY})
+    assert r.status_code in (200, 201)
+    assert r.json()["connected"] is True
+    assert client.post("/plugins/exa/disconnect").status_code == 200
+    store.reload_from_db()
+    assert client.get("/plugins/exa").json()["connected"] is False
+    engine = store._get_engine()
+    columns = [c["name"] for c in sa_inspect(engine).get_columns("plugin_records")]
+    # No column holds a key value: `key_env_var` is only the env-var NAME
+    # and `requires_key` only a bool — neither is a secret.
+    assert not {"api_key", "key", "secret", "api_key_value"} & set(columns)
+    with engine.connect() as conn:
+        rows = conn.exec_driver_sql("SELECT * FROM plugin_records").fetchall()
+    assert FAKE_KEY not in str(rows)
+
+
+def test_delete_all_then_reload_stays_empty(client):
+    """A user who deletes every plugin must not get them reseeded on
+    the next load: an empty table after explicit deletes is a real
+    state, not first boot."""
+    for pid in ("exa", "obsidian", "zotero"):
+        assert client.delete(f"/plugins/{pid}").status_code == 200
+    assert client.get("/plugins/").json()["plugins"] == []
+    store.reload_from_db()
+    assert client.get("/plugins/").json()["plugins"] == []
 
 class _FakeResp:
     def __init__(self, status_code=200, payload=None):

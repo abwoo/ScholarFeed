@@ -31,6 +31,9 @@ def test_get_db_creates_tables_once(tmp_path, monkeypatch):
         assert inspect(engine).has_table("papers")
         assert inspect(engine).has_table("subscriptions")
         assert inspect(engine).has_table("subscription_sources")
+        # Plugin fix round (2026-11-30): the plugin_records table is part
+        # of the same create_all, so a fresh deploy gets it too.
+        assert inspect(engine).has_table("plugin_records")
         assert deps._tables_ensured is True
     finally:
         gen.close()

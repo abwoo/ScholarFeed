@@ -97,12 +97,12 @@ targets:
         # neither is in this target — without these excludes a fresh
         # `xcodegen generate` adds them and the test bundle fails to
         # compile (independent check 2026-11-30). PluginRegistry is
-        # Foundation-only but the committed project keeps it out of the
-        # test bundle too, so exclude it as well to keep regen faithful.
+        # Foundation-only and IS in the test bundle (its XCTest file
+        # covers the fallback catalogue + non-destructive merge), so it
+        # is not excluded.
         excludes:
           - AIConfig.swift
           - AIClient.swift
-          - PluginRegistry.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.abwoo.scholarfeed.tests

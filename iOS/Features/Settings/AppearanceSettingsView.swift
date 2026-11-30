@@ -27,9 +27,6 @@ struct AppearanceSettingsView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                Text("在系统字号的基础上整体放大或缩小，不影响系统的无障碍大字号。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
 
             Section("外观") {
@@ -39,17 +36,11 @@ struct AppearanceSettingsView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                Text("“跟随系统”时随 iOS 的浅色/深色切换；选“浅色”或“深色”则固定，不跟系统走。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
 
             Section("预览") {
                 Text("闭环脑机接口的 EEG 解码")
                     .font(.headline)
-                Text("这是一段预览文字。改完上面两项，这里立刻跟着变；切到 Today 或 Reader 也是同样的字号与深浅。")
-                    .font(.body)
-                    .foregroundStyle(.secondary)
             }
 
             Section {

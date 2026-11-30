@@ -60,7 +60,7 @@ struct AddFeedView: View {
                         }
                     }
                     .pickerStyle(.menu)
-                    Text("新建的订阅会放进所选分类；默认未分组，之后可在订阅详情页里移动。")
+                    Text("之后可在订阅详情页里移动。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -71,7 +71,7 @@ struct AddFeedView: View {
                             isShowingThirdPartyAlert = true
                         }
                     }
-                    Text("Google Scholar 与 Scopus 提醒需在官方页面登录后开启邮件提醒；ScholarFeed 不代登、不保存你的账号密码，未配置前不会显示为“已订阅”。")
+                    Text("需在官方页面登录后开启邮件提醒。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -127,7 +127,7 @@ struct AddFeedView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("识别为 \(format) 订阅源").font(.headline)
                 Text(url.absoluteString).font(.caption).foregroundStyle(.secondary)
-                Text("添加前会先拉一次验证；如果是网站首页，会自动查找其 RSS/Atom 地址，不会把首页本身当作订阅建起来。")
+                Text("添加前先拉一次验证；网站首页会自动查找其 RSS 地址。")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("添加订阅") {
                     Task { await verifyAndAddFeed(url: url, format: format) }
@@ -151,7 +151,7 @@ struct AddFeedView: View {
                 // subscription is created: a tracker with no RSS address
                 // would be a dead subscription. The user adds the RSS
                 // feed of the journal or preprint server instead.
-                Text("DOI 本身没有 RSS 订阅源，暂无法建成订阅。请直接输入刊载该论文的期刊或预印本 RSS 地址添加。")
+                Text("DOI 没有 RSS 订阅源，无法建成订阅。请直接输入期刊或预印本的 RSS 地址。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         case .journal(let name):
@@ -160,7 +160,7 @@ struct AddFeedView: View {
                 // Same rule as DOI: without a feed URL, do not create a
                 // dead subscription. The app has no journal→RSS map; the
                 // user pastes the RSS address the journal publishes.
-                Text("该期刊暂无可用的 RSS 地址，无法建成订阅。请直接输入期刊官网提供的 RSS/Atom 地址添加。")
+                Text("该期刊暂无可用的 RSS 地址。请直接输入期刊官网提供的 RSS 地址。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         case .keyword(let keyword, let cluster):
@@ -169,7 +169,7 @@ struct AddFeedView: View {
                 if let cluster { Text("所属簇：\(cluster)").font(.caption).foregroundStyle(.secondary) }
                 // Keyword alerts have no RSS address either: no dead
                 // subscription is created. Point at real feeds instead.
-                Text("关键词订阅暂无 RSS 订阅源，无法建成订阅。请直接添加相关期刊或预印本的 RSS 源，或在搜索页保存检索式。")
+                Text("关键词订阅没有 RSS 订阅源，无法建成订阅。请直接添加相关期刊或预印本的 RSS 源，或在搜索页保存检索式。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         case .unknown:

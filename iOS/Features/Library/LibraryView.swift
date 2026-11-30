@@ -307,7 +307,7 @@ private struct DownloadedPapersListView: View {
                     rescan()
                 }
                 if orphanCount > 0 {
-                    Text("另有 \(orphanCount) 个已下载文件找不到对应的论文（可能已不在今日日报与收藏中），未列出。")
+                    Text("另有 \(orphanCount) 个已下载文件无对应论文，未列出。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

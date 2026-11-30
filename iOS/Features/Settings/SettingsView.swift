@@ -12,10 +12,28 @@ struct SettingsView: View {
     @AppStorage("scholarfeed.aiFilteringEnabled") private var storedAIFiltering = false
     @State private var backendToken = ""
     @State private var tokenMessage: String?
+    // Read-only count for the plugin row: the list itself owns its own
+    // registry, this one only shows how many plugins are installed.
+    @State private var pluginRegistry = PluginRegistry()
 
     var body: some View {
         NavigationStack {
             Form {
+                // Plugins first, with a count: previously this row was
+                // buried in the 4th section as a bare "插件" with no
+                // count or state, and users scrolled past it.
+                Section {
+                    NavigationLink {
+                        PluginListView()
+                    } label: {
+                        HStack {
+                            Text("插件")
+                            Spacer()
+                            Text("\(pluginRegistry.plugins.count) 个插件")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 Section("后端") {
                     TextField("后端地址，如 https://scholarfeed.example.com", text: $storedBackendURL)
                         .textInputAutocapitalization(.never)
@@ -31,43 +49,29 @@ struct SettingsView: View {
                         }
                     }
                     if let tokenMessage { Text(tokenMessage).font(.caption).foregroundStyle(.secondary) }
-                    Text("未配置后端时，应用以本地 RSS 直拉模式工作。")
+                    Text("不填也能用，本地直拉 RSS。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Section("AI 筛选") {
                     Toggle("启用 AI 筛选/排序", isOn: $storedAIFiltering)
-                    Text("关闭时显示全部订阅论文，不悄悄删任何一篇。开启时也只影响排序与标注，不删除订阅内容。")
+                    Text("只影响排序与标注，不删除订阅内容。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Section("AI 解读") {
                     NavigationLink("AI 解读设置", destination: AISettingsView())
-                    Text("AI 解读只在 Reader 里点了“AI 解读”时才跑，不自动跑。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Section("插件") {
-                    NavigationLink("插件") { PluginListView() }
                 }
                 Section("外观") {
                     NavigationLink("字体与外观") { AppearanceSettingsView() }
-                }
-                Section("订阅来源") {
-                    Text("订阅由用户自行添加；OPML 导入/导出在 Feeds 页。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
                 Section("关于") {
                     LabeledContent("版本", value: "0.1.0")
                     LabeledContent("最低系统", value: "iOS 26")
                     LabeledContent("数据存储", value: "SwiftData（本机）")
-                    Text("ScholarFeed 不爬取 Google Scholar 网页、不绕过付费墙。付费论文只提供机构权限或 OA 入口。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
             }
-            .navigationTitle("Settings")
+            .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -77,6 +81,9 @@ struct SettingsView: View {
             .onAppear {
                 storedBackendURL = appState.backendBaseURL
                 storedAIFiltering = appState.aiFilteringEnabled
+                // Re-read after coming back from the plugin list, so the
+                // count reflects installs / deletes made there.
+                pluginRegistry.load()
             }
             .onChange(of: storedBackendURL) { _, newValue in appState.backendBaseURL = newValue }
             .onChange(of: storedAIFiltering) { _, newValue in appState.aiFilteringEnabled = newValue }

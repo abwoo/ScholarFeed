@@ -88,6 +88,10 @@ final class PluginRegistry {
     /// worked or no backend is configured). Local state is never wiped
     /// by a failed sync.
     var lastError: String?
+    /// Why the bundled catalogue could not be read, in Chinese (nil
+    /// when Plugins.json loaded fine). The list shows the built-in
+    /// fallback records instead — never an empty list with no reason.
+    var catalogueError: String?
 
     private static let overridesKey = "scholarfeed.plugins.overrides"
 
@@ -106,16 +110,44 @@ final class PluginRegistry {
 
     // MARK: - Loading
 
-    /// Bundled catalogue, decoded from Plugins.json. Returns [] when the
-    /// file is missing or malformed — the list then honestly shows the
-    /// error instead of inventing plugins.
-    static func loadCatalogue() -> [Plugin] {
-        guard let url = Bundle.main.url(forResource: "Plugins", withExtension: "json"),
-              let data = try? Data(contentsOf: url),
-              let file = try? JSONDecoder().decode(PluginCatalogueFile.self, from: data) else {
-            return []
+    /// The three plugins the app ships with, as code (not a file read):
+    /// the fallback when `Plugins.json` is missing or malformed. Kept
+    /// byte-identical in meaning to the JSON catalogue — same ids, names,
+    /// descriptions, types, capabilities, auth and entry URLs — so the
+    /// list never goes empty because a data file failed to load.
+    static func fallbackCatalogue() -> [Plugin] {
+        [
+            Plugin(id: "exa", name: "Exa",
+                   description: "学术搜索与正文抓取：用自然语言搜论文与网页，并抓取正文供 AI 解读使用。",
+                   pluginType: "search", capabilities: ["学术搜索", "抓取全文正文"],
+                   auth: "api_key", entryURL: "https://api.exa.ai",
+                   requiresKey: true, keyEnvVar: "EXA_API_KEY", configKeys: []),
+            Plugin(id: "obsidian", name: "Obsidian",
+                   description: "把解读好的笔记导出到你的 Obsidian vault，用 obsidian:// URL scheme 打开或新建笔记。",
+                   pluginType: "notes", capabilities: ["导出解读笔记到 vault"],
+                   auth: "url_scheme", entryURL: "obsidian://",
+                   requiresKey: false, keyEnvVar: nil, configKeys: ["vault"]),
+            Plugin(id: "zotero", name: "Zotero",
+                   description: "把论文与引用存进你的 Zotero 文库，走 Zotero Web API。",
+                   pluginType: "reference", capabilities: ["保存论文", "保存引用"],
+                   auth: "api_key", entryURL: "https://api.zotero.org",
+                   requiresKey: true, keyEnvVar: "ZOTERO_API_KEY", configKeys: ["user_id"]),
+        ]
+    }
+
+    /// Bundled catalogue, decoded from Plugins.json. On any failure
+    /// (file missing, unreadable, malformed) returns the built-in
+    /// fallback records plus a Chinese reason in `error` — never an
+    /// empty list with no explanation.
+    static func loadCatalogue() -> (plugins: [Plugin], error: String?) {
+        guard let url = Bundle.main.url(forResource: "Plugins", withExtension: "json") else {
+            return (fallbackCatalogue(), "插件清单文件未找到，已显示预置的 3 个插件。")
         }
-        return file.plugins
+        guard let data = try? Data(contentsOf: url),
+              let file = try? JSONDecoder().decode(PluginCatalogueFile.self, from: data) else {
+            return (fallbackCatalogue(), "插件清单文件解析失败，已显示预置的 3 个插件。")
+        }
+        return (file.plugins, nil)
     }
 
     private struct PluginCatalogueFile: Decodable {
@@ -127,7 +159,9 @@ final class PluginRegistry {
            let saved = try? JSONDecoder().decode(Overrides.self, from: data) {
             overrides = saved
         }
-        var installed = Self.loadCatalogue().filter { !overrides.removedBuiltinIDs.contains($0.id) }
+        let catalogue = Self.loadCatalogue()
+        catalogueError = catalogue.error
+        var installed = catalogue.plugins.filter { !overrides.removedBuiltinIDs.contains($0.id) }
         for index in installed.indices {
             installed[index].isBuiltin = true
         }
@@ -203,11 +237,11 @@ final class PluginRegistry {
 
     var availableBuiltins: [Plugin] {
         let installed = Set(plugins.map(\.id))
-        return Self.loadCatalogue().filter { !installed.contains($0.id) }
+        return Self.loadCatalogue().plugins.filter { !installed.contains($0.id) }
     }
 
     func installBuiltin(id: String) {
-        guard let entry = Self.loadCatalogue().first(where: { $0.id == id }),
+        guard let entry = Self.loadCatalogue().plugins.first(where: { $0.id == id }),
               !plugins.contains(where: { $0.id == id }) else { return }
         overrides.removedBuiltinIDs.removeAll { $0 == id }
         var plugin = entry
@@ -311,6 +345,46 @@ final class PluginRegistry {
 
     // MARK: - Backend sync (best-effort; local state is the fallback)
 
+    /// Merge a backend list into the local list without ever deleting.
+    /// The backend may only update state for plugins that are still
+    /// installed here (enabled / connected) and add rows this device has
+    /// never seen; it may never remove a local plugin, resurrect one the
+    /// user deleted here, or replace the list with an empty one. Local
+    /// custom plugins always stay, even when the backend never saw them.
+    /// Key presence is local (Keychain) unless the backend itself holds
+    /// a key: keep whichever side says yes. `connected` is then
+    /// re-derived from what this device can actually do (see
+    /// refreshConnectionStatus), so a card never claims a connection
+    /// this device does not have.
+    func mergeBackendPlugins(_ backend: [Plugin]) {
+        guard !backend.isEmpty else {
+            lastError = "后端插件列表为空，未替换本地列表。"
+            return
+        }
+        let localKeys = Dictionary(uniqueKeysWithValues: plugins.map { ($0.id, $0.hasKey) })
+        var merged = plugins
+        for incoming in backend {
+            // The user deleted this one on this device: a backend that
+            // still lists it (e.g. the DELETE push failed) must not
+            // bring it back.
+            if overrides.removedBuiltinIDs.contains(incoming.id) { continue }
+            if let index = merged.firstIndex(where: { $0.id == incoming.id }) {
+                merged[index].enabled = incoming.enabled
+                merged[index].connected = incoming.connected
+                merged[index].connectionStatus = incoming.connectionStatus
+                merged[index].statusReason = incoming.statusReason
+                merged[index].hasKey = localKeys[incoming.id] ?? incoming.hasKey
+            } else {
+                var plugin = incoming
+                plugin.hasKey = localKeys[plugin.id] ?? plugin.hasKey
+                merged.append(plugin)
+            }
+        }
+        plugins = merged
+        refreshConnectionStatus()
+        lastError = nil
+    }
+
     /// Pull the installed list from the backend when one is configured.
     /// On any failure the local list stays untouched and `lastError`
     /// explains it in Chinese. No-op when `baseURL` is empty.
@@ -326,21 +400,7 @@ final class PluginRegistry {
             }
             struct ListResponse: Decodable { var plugins: [Plugin] }
             let decoded = try JSONDecoder().decode(ListResponse.self, from: data)
-            // Backend is the source of truth for enabled/connected when
-            // it answers; local custom plugins not on the backend stay.
-            // Key presence, though, is local (Keychain) unless the
-            // backend itself holds a key: keep whichever side says yes.
-            let localKeys = Dictionary(uniqueKeysWithValues: plugins.map { ($0.id, $0.hasKey) })
-            var merged = decoded.plugins
-            for custom in overrides.custom where !merged.contains(where: { $0.id == custom.id }) {
-                merged.append(custom)
-            }
-            plugins = merged
-            for index in plugins.indices {
-                plugins[index].hasKey = localKeys[plugins[index].id] ?? plugins[index].hasKey
-            }
-            refreshConnectionStatus()
-            lastError = nil
+            mergeBackendPlugins(decoded.plugins)
         } catch {
             lastError = "后端插件列表拉取失败：\(error.localizedDescription)。"
         }

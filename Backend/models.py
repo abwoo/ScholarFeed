@@ -4,7 +4,7 @@ Covers: User, Subscription, SubscriptionSource, StoredCollection, Collection,
 Paper, PaperVersion, PaperAuthor, Journal, PaperIdentifier, PaperSource,
 Citation, EmailMessage, IngestionEvent, SyncState, FeedHealth,
 ReadingState, Bookmark, Annotation, PDFAsset, ResearchInterest, FilterRule,
-NotificationRule, Digest.
+NotificationRule, Digest, PluginRecord.
 """
 from __future__ import annotations
 
@@ -355,3 +355,28 @@ class Digest(Base, TimestampMixin):
     body_markdown: Mapped[str] = mapped_column(Text, nullable=False)
     paper_ids: Mapped[list | None] = mapped_column(JSON)
     top_n: Mapped[int] = mapped_column(Integer, default=3)  # top N get full deep-dive
+
+
+class PluginRecord(Base, TimestampMixin):
+    """One installed plugin (2026-11-30 plugin fix round): install /
+    enabled / non-secret config survive backend restarts — this table is
+    the durable store, read back on startup (see plugins/store.py).
+
+    Keys are NEVER stored here: a pasted key lives only in process
+    memory (``_KEY_STORE``) or as a deployer-set environment variable.
+    There is deliberately no key column on this table.
+    """
+    __tablename__ = "plugin_records"
+    id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="")
+    plugin_type: Mapped[str] = mapped_column("type", String(64), nullable=False)
+    capabilities: Mapped[list | None] = mapped_column(JSON)
+    auth: Mapped[str] = mapped_column(String(32), default="api_key")
+    entry_url: Mapped[str] = mapped_column(String(1000), default="")
+    requires_key: Mapped[bool] = mapped_column(Boolean, default=False)
+    key_env_var: Mapped[str | None] = mapped_column(String(128))
+    config_keys: Mapped[list | None] = mapped_column(JSON)
+    config: Mapped[dict | None] = mapped_column(JSON)  # non-secret only (e.g. Obsidian vault)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_builtin: Mapped[bool] = mapped_column(Boolean, default=False)

@@ -1,31 +1,63 @@
 """Plugin store: the user's installed plugins + their state.
 
-Installed state is in-memory only (a dict on this module). That is a
-deliberate scope choice for this pass: the plugin list is small, user
-configuration, and the backend has no plugin table yet — persisting it
-would need a migration the other groups own. Restarting the backend
-resets installed plugins to the three builtins, disabled, with no keys.
+Installed state is durable: one row per plugin in the ``plugin_records``
+table (``models.PluginRecord``), in the same database as everything else
+(``settings.database_url``; SQLite by default, Postgres when deployed).
+Every install / enable / disable / delete / config change writes through
+to the table immediately, and the in-memory dict below is only a cache
+reloaded from the table on first use — restarting the backend restores
+the installed list, enabled flags, custom plugins and non-secret config
+instead of resetting to the three builtins, disabled.
 
 Keys are NEVER persisted to disk and NEVER returned by any endpoint:
 - a deployer sets the real key as an environment variable
   (``EXA_API_KEY`` / ``ZOTERO_API_KEY``) — that is the durable path;
 - a key pasted into the settings UI is kept only in this process's
   memory (``_KEY_STORE``) and mirrored into ``os.environ`` so the
-  adapters, which read the env var, pick it up. It is lost on restart.
+  adapters, which read the env var, pick it up. It is lost on restart,
+  and the table has no key column at all (see ``PluginRecord``).
 ``GET /plugins`` reports only ``has_key`` (bool), never the value.
+
+Testing: ``configure_database(url)`` points the store at a throwaway
+SQLite file (the test fixture does this per test); ``reset_plugin_store()``
+clears the table and reseeds the three builtins; ``reload_from_db()``
+drops the in-memory cache and re-reads the table, which is how the
+restart-restore tests simulate a backend restart without a new process.
 """
 from __future__ import annotations
 
 import os
 import re
 import uuid
+from contextlib import contextmanager
 
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from models import PluginRecord
 from plugins.registry import builtin_by_id, load_registry
 
-# In-memory installed plugins: id -> record dict (registry fields +
+# The app database URL when it can be read (same DB as every other
+# table, so `create_all` in api/deps.py creates plugin_records too).
+# Falls back to a SQLite file next to this module when the app config
+# cannot be imported (e.g. a bare `plugins.store` import outside the app).
+try:
+    from api.config import settings as _app_settings
+    _DEFAULT_DB_URL = _app_settings.database_url
+except Exception:  # pragma: no cover - config import is expected to work in-app
+    _DEFAULT_DB_URL = (
+        "sqlite:///" + os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                     "plugin_records.db")
+    )
+
+# In-memory cache of installed plugins: id -> record dict (registry fields +
 # "enabled", "is_builtin", "config"). Module-level so the router and the
 # tests share one store; tests call reset_plugin_store() between cases.
 _INSTALLED: dict[str, dict] = {}
+# True once the cache has been loaded from the table. A plain
+# `if not _INSTALLED` check would be wrong: a user who deleted every
+# plugin has a legitimately empty cache, which must not reseed.
+_LOADED = False
 # In-memory pasted keys: plugin id -> key value. Never serialised.
 _KEY_STORE: dict[str, str] = {}
 # Env vars mirrored by set_key() (env-var name -> value that was there
@@ -35,6 +67,146 @@ _KEY_STORE: dict[str, str] = {}
 # and a deployer-set value overwritten by a paste must come back.
 # Without this record clear_key() cannot tell the two apart.
 _MIRRORED_ENV: dict[str, str | None] = {}
+
+# Test hook / env override for the database URL. ``None`` means "use the
+# default". ``SCHOLARFEED_PLUGIN_DATABASE_URL`` lets a deploy point the
+# plugin table at a different database without touching the app config.
+_DB_URL_OVERRIDE: str | None = os.environ.get("SCHOLARFEED_PLUGIN_DATABASE_URL")
+_ENGINE = None
+_ENGINE_URL: str | None = None
+
+
+def _db_url() -> str:
+    if _DB_URL_OVERRIDE is not None:
+        return _DB_URL_OVERRIDE
+    return _DEFAULT_DB_URL
+
+
+def configure_database(url: str | None) -> None:
+    """Point the store at another database URL (tests) or back to the
+    default (``None``). Drops the cached engine and the in-memory cache,
+    so the next access reloads from the new database."""
+    global _DB_URL_OVERRIDE, _ENGINE, _ENGINE_URL, _LOADED
+    _DB_URL_OVERRIDE = url
+    if _ENGINE is not None:
+        _ENGINE.dispose()
+    _ENGINE = None
+    _ENGINE_URL = None
+    _INSTALLED.clear()
+    _LOADED = False
+
+
+def _get_engine():
+    global _ENGINE, _ENGINE_URL
+    url = _db_url()
+    if _ENGINE is None or _ENGINE_URL != url:
+        if _ENGINE is not None:
+            _ENGINE.dispose()
+        kwargs: dict = {}
+        if url.startswith("sqlite:"):
+            kwargs["connect_args"] = {"check_same_thread": False}
+            if ":memory:" in url:
+                from sqlalchemy.pool import StaticPool
+                kwargs["poolclass"] = StaticPool
+        _ENGINE = create_engine(url, pool_pre_ping=True, **kwargs)
+        _ENGINE_URL = url
+    return _ENGINE
+
+
+@contextmanager
+def _session():
+    """A session with the plugin table ensured (idempotent: only this
+    table, ``checkfirst=True`` — the full schema is api/deps.py's job)."""
+    engine = _get_engine()
+    PluginRecord.__table__.create(bind=engine, checkfirst=True)
+    session = sessionmaker(bind=engine, autoflush=False, autocommit=False)()
+    try:
+        yield session
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+def _row_to_record(row: PluginRecord) -> dict:
+    return {
+        "id": row.id,
+        "name": row.name,
+        "description": row.description or "",
+        "type": row.plugin_type,
+        "capabilities": list(row.capabilities or []),
+        "auth": row.auth,
+        "entry_url": row.entry_url or "",
+        "requires_key": bool(row.requires_key),
+        "key_env_var": row.key_env_var,
+        "config_keys": list(row.config_keys or []),
+        "config": dict(row.config or {}),
+        "enabled": bool(row.enabled),
+        "is_builtin": bool(row.is_builtin),
+    }
+
+
+def _upsert_record(rec: dict) -> None:
+    """Write one cache record to the table (insert or update by id)."""
+    row = PluginRecord(
+        id=rec["id"],
+        name=rec["name"],
+        description=rec.get("description", ""),
+        plugin_type=rec["type"],
+        capabilities=list(rec.get("capabilities") or []),
+        auth=rec.get("auth", "api_key"),
+        entry_url=rec.get("entry_url", ""),
+        requires_key=bool(rec.get("requires_key", False)),
+        key_env_var=rec.get("key_env_var"),
+        config_keys=list(rec.get("config_keys") or []),
+        config=dict(rec.get("config") or {}),
+        enabled=bool(rec.get("enabled", False)),
+        is_builtin=bool(rec.get("is_builtin", False)),
+    )
+    with _session() as session:
+        session.merge(row)
+
+
+def _delete_row(plugin_id: str) -> None:
+    with _session() as session:
+        row = session.get(PluginRecord, plugin_id)
+        if row is not None:
+            session.delete(row)
+
+
+def _clear_table() -> None:
+    with _session() as session:
+        session.query(PluginRecord).delete()
+
+
+def _load_from_db() -> dict[str, dict]:
+    """Read the whole table. A table that did not exist until just now
+    means first boot: seed the three builtins and persist them, so the
+    next boot reads them back. An existing-but-empty table is different
+    — the user deleted every plugin — and must stay empty, never reseed."""
+    from sqlalchemy import inspect as sa_inspect
+    existed = sa_inspect(_get_engine()).has_table("plugin_records")
+    with _session() as session:
+        records = {row.id: _row_to_record(row)
+                   for row in session.query(PluginRecord).all()}
+    if not records and not existed:
+        for entry in load_registry():
+            records[entry["id"]] = _fresh_record(entry, is_builtin=True)
+        for rec in records.values():
+            _upsert_record(rec)
+    return records
+
+
+def reload_from_db() -> None:
+    """Drop the in-memory cache and re-read the table. Tests use this to
+    simulate a backend restart (same database file, fresh process state);
+    the router never calls it at runtime."""
+    global _LOADED
+    _INSTALLED.clear()
+    _LOADED = False
+    _ensure_loaded()
 
 
 def _unmirror_env(env_var: str) -> None:
@@ -69,19 +241,27 @@ def _fresh_record(entry: dict, *, is_builtin: bool) -> dict:
 
 def reset_plugin_store() -> None:
     """Restore the store to its fresh-install state: the three builtins,
-    installed but disabled, no keys, no config. Tests use this; the
+    installed but disabled, no keys, no config. Clears the table and
+    reseeds it (persisted, not just in-memory). Tests use this; the
     router never calls it at runtime."""
+    global _LOADED
     _INSTALLED.clear()
     _KEY_STORE.clear()
     for env_var in list(_MIRRORED_ENV):
         _unmirror_env(env_var)
+    _clear_table()
     for entry in load_registry():
-        _INSTALLED[entry["id"]] = _fresh_record(entry, is_builtin=True)
+        rec = _fresh_record(entry, is_builtin=True)
+        _INSTALLED[entry["id"]] = rec
+        _upsert_record(rec)
+    _LOADED = True
 
 
 def _ensure_loaded() -> None:
-    if not _INSTALLED:
-        reset_plugin_store()
+    global _LOADED
+    if not _LOADED:
+        _INSTALLED.update(_load_from_db())
+        _LOADED = True
 
 
 def list_plugins() -> list[dict]:
@@ -105,6 +285,7 @@ def install_builtin(plugin_id: str) -> dict | None:
     if entry is None:
         return None
     _INSTALLED[plugin_id] = _fresh_record(entry, is_builtin=True)
+    _upsert_record(_INSTALLED[plugin_id])
     return dict(_INSTALLED[plugin_id])
 
 
@@ -137,6 +318,7 @@ def add_custom(*, plugin_id: str, name: str, plugin_type: str,
         "config_keys": [],
     }
     _INSTALLED[slug] = _fresh_record(entry, is_builtin=False)
+    _upsert_record(_INSTALLED[slug])
     return dict(_INSTALLED[slug])
 
 
@@ -149,6 +331,7 @@ def remove_plugin(plugin_id: str) -> bool:
     rec = _INSTALLED[plugin_id]
     env_var = rec.get("key_env_var")
     del _INSTALLED[plugin_id]
+    _delete_row(plugin_id)
     _KEY_STORE.pop(plugin_id, None)
     if env_var:
         _unmirror_env(env_var)
@@ -161,6 +344,7 @@ def set_enabled(plugin_id: str, enabled: bool) -> dict | None:
     if rec is None:
         return None
     rec["enabled"] = bool(enabled)
+    _upsert_record(rec)
     return dict(rec)
 
 
@@ -222,6 +406,7 @@ def set_config(plugin_id: str, config: dict) -> dict | None:
     allowed = set(rec.get("config_keys") or [])
     rec["config"] = {k: str(v) for k, v in (config or {}).items()
                      if k in allowed and str(v).strip()}
+    _upsert_record(rec)
     return dict(rec)
 
 

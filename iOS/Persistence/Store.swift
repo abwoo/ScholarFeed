@@ -194,6 +194,10 @@ final class StoredHighlight {
     var note: String?
     var colorRaw: String
     var createdAt: Date
+    // Optional columns (lightweight migration: new nullable columns need
+    // no data move). See Highlight.rangeLocation/rangeLength.
+    var rangeLocation: Int?
+    var rangeLength: Int?
 
     init(highlight: Highlight) {
         self.id = highlight.id
@@ -202,11 +206,14 @@ final class StoredHighlight {
         self.note = highlight.note
         self.colorRaw = highlight.color.rawValue
         self.createdAt = highlight.createdAt
+        self.rangeLocation = highlight.rangeLocation
+        self.rangeLength = highlight.rangeLength
     }
 
     func toHighlight() -> Highlight {
         Highlight(id: id, paperID: paperID, text: text, note: note,
-                  color: HighlightColor(rawValue: colorRaw) ?? .yellow, createdAt: createdAt)
+                  color: HighlightColor(rawValue: colorRaw) ?? .yellow, createdAt: createdAt,
+                  rangeLocation: rangeLocation, rangeLength: rangeLength)
     }
 }
 

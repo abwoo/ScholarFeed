@@ -12,6 +12,9 @@ venv/
 *.key
 *.p8
 Secrets/
+# Local databases (default SQLite files; never commit a local DB)
+*.db
+*.db-journal
 # iOS / Xcode
 DerivedData/
 *.xcuserdata/

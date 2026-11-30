@@ -143,7 +143,7 @@ struct SubscriptionDetailView: View {
                         TextField("订阅地址", text: $editFeedURLString)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                        Text("换地址后订阅本身不变（id 保持不变），保存后会立即重新拉取验证新地址。")
+                        Text("保存后立即重新拉取验证新地址。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

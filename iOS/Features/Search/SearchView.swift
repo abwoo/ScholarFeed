@@ -106,8 +106,6 @@ struct SearchView: View {
                         }
                     } header: {
                         Text("已保存的检索")
-                    } footer: {
-                        Text("你保存过的搜索词，点一下直接搜。")
                     }
                 } else {
                     if !isQuerySaved {
