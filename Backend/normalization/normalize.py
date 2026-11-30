@@ -47,6 +47,10 @@ def normalize(item: RawItem, journal_override: str | None = None) -> dict:
         "arxiv_id": clean_arxiv_id(item.arxiv_id),
         "url": item.url,
         "identifiers": dict(item.identifiers or {}),
+        # Discovery provenance: set by poll_sources per spec
+        # (RawItem.extra["source_id"]) so the writer can stamp
+        # Paper.source_id. Absent for ad-hoc / direct ingests.
+        "source_id": (item.extra or {}).get("source_id") or None,
         "keywords": [],
         "status": "preprint" if clean_arxiv_id(item.arxiv_id) and not clean_doi(item.doi)
                   else "published" if clean_doi(item.doi) else "unknown",

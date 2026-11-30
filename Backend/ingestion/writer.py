@@ -16,8 +16,9 @@ commits once at the end of :func:`ingest_items`.
 from __future__ import annotations
 
 from adapters.base import RawItem
+from deduplication.dedup import is_duplicate, link_versions
 from enrichment.enrich import enrich_paper_dict
-from models import Paper, PaperAuthor, PaperStatus
+from models import Paper, PaperAuthor, PaperStatus, PaperVersion
 from normalization.normalize import normalize
 
 
@@ -25,14 +26,77 @@ def _needs_enrichment(d: dict) -> bool:
     return bool(d.get("doi")) and any(not d.get(f) for f in ("journal_name", "authors", "abstract"))
 
 
+def _existing_as_dict(p: Paper) -> dict:
+    return {"title": p.title, "authors": [a.name for a in p.authors],
+            "doi": p.doi, "pmid": p.pmid, "arxiv_id": p.arxiv_id,
+            "published_date": p.published_date}
+
+
+def _find_title_match(db, d: dict) -> tuple[Paper | None, str, bool]:
+    """Title-similarity pass over recently stored papers.
+
+    Returns (existing, reason, is_version_pair). ``is_version_pair`` is
+    True only when is_duplicate reports the preprint/published guard
+    reason — the two records are the same work in two versions and must
+    be LINKED via PaperVersion, never merged. A plain True from
+    is_duplicate means a reworded duplicate: the caller returns the
+    existing row as a duplicate instead of inserting.
+
+    The pool is the 500 most recently stored papers: title similarity
+    needs a scan, and this reader's library is personal-scale. A paper
+    older than the pool can slip through as a second row — DOI exact
+    dedup above still catches the common case, and the pool bound keeps
+    every ingest O(500) instead of O(library).
+    """
+    pool = (db.query(Paper).order_by(Paper.id.desc()).limit(500).all())
+    version_pair: Paper | None = None
+    for existing in pool:
+        dup, reason = is_duplicate(d, _existing_as_dict(existing))
+        if dup:
+            return existing, reason, False
+        if reason == "preprint/published version pair — link, do not merge":
+            # Keep scanning: a later row in the pool may be a true
+            # duplicate, which outranks a version link.
+            if version_pair is None:
+                version_pair = existing
+    if version_pair is not None:
+        return version_pair, "preprint/published version pair — link, do not merge", True
+    return None, "", False
+
+
+def _link_versions(db, new_paper: Paper, existing: Paper) -> None:
+    """Persist the preprint/published association both ways.
+
+    Both Paper rows are kept (never merged, never deleted); each gets a
+    PaperVersion row naming the other version, so either paper's
+    ``versions`` list shows the link. ``link_versions`` decides the
+    relation shape (preprint id vs published DOI); the rows below are
+    its persisted form.
+    """
+    new_is_preprint = bool(new_paper.arxiv_id) and not new_paper.doi and not new_paper.pmid
+    preprint, published = (new_paper, existing) if new_is_preprint else (existing, new_paper)
+    link = link_versions(_existing_as_dict(preprint), _existing_as_dict(published))
+    db.add(PaperVersion(paper_id=preprint.id, version_kind="published",
+                        identifier=link["published_doi"], url=published.url))
+    db.add(PaperVersion(paper_id=published.id, version_kind="preprint",
+                        identifier=link["preprint_doi_or_arxiv"], url=preprint.url))
+    db.flush()
+
+
 def store_paper(db, d: dict) -> tuple[Paper | None, bool]:
     """Insert one normalised paper dict. Returns (paper, is_new).
 
     DOI dedup: a row with the same DOI already stored is returned as-is
-    (``is_new=False``) instead of inserting a duplicate. A dict with no
-    usable title is skipped (``(None, False)``) — a title is the one
-    field ingestion never invents. Authors are stored as PaperAuthor rows
-    in source order. Flushes; the caller commits.
+    (``is_new=False``) instead of inserting a duplicate. After that,
+    title similarity (deduplication/dedup.py) runs over recently stored
+    papers: a reworded duplicate (similar title + same year + author
+    overlap, or near-identical title + same year) is likewise returned
+    as the existing row; a preprint/published version pair is inserted
+    as its own row AND linked via PaperVersion rows — never merged.
+    A dict with no usable title is skipped (``(None, False)``) — a title
+    is the one field ingestion never invents. Authors are stored as
+    PaperAuthor rows in source order. The discovery source string is
+    stamped as Paper.source_id when present. Flushes; the caller commits.
     """
     title = (d.get("title") or "").strip()
     if not title:
@@ -42,6 +106,9 @@ def store_paper(db, d: dict) -> tuple[Paper | None, bool]:
         existing = db.query(Paper).filter(Paper.doi == doi).first()
         if existing is not None:
             return existing, False
+    match, _reason, is_version_pair = _find_title_match(db, d)
+    if match is not None and not is_version_pair:
+        return match, False
     try:
         status = PaperStatus(d.get("status") or "unknown")
     except ValueError:
@@ -51,23 +118,30 @@ def store_paper(db, d: dict) -> tuple[Paper | None, bool]:
                   published_date=d.get("published_date"), doi=doi,
                   pmid=d.get("pmid") or None, arxiv_id=d.get("arxiv_id") or None,
                   url=d.get("url") or None, status=status,
+                  source_id=d.get("source_id") or None,
                   enriched_from=d.get("enriched_from") or None)
     db.add(paper)
     db.flush()
     for i, name in enumerate(d.get("authors") or []):
         db.add(PaperAuthor(paper_id=paper.id, name=name, position=i))
     db.flush()
+    if match is not None and is_version_pair:
+        _link_versions(db, paper, match)
     return paper, True
 
 
 def ingest_items(db, items: list[RawItem], enrich: bool = True,
-                 mailto: str = "", max_enrich: int = 8) -> dict:
+                 mailto: str = "", max_enrich: int = 8,
+                 source_id: str | None = None) -> dict:
     """Store a batch of RawItems; returns counts + whether the commit landed.
 
     Each item is normalised, enriched at most once (only when it has a DOI
     and is missing fields; at most ``max_enrich`` enrichment attempts per
     batch, so a poll run cannot blow the Crossref budget on fill-ins), then
-    stored. One bad item is skipped via a savepoint — it never rolls back
+    stored. ``source_id`` (the SubscriptionSource.source_id string that
+    found these items) is stamped on every paper that does not already
+    carry one from ``RawItem.extra`` — poll_sources passes it per spec.
+    One bad item is skipped via a savepoint — it never rolls back
     the items stored before it and never fails the run.
     """
     counts = {"stored": 0, "duplicates": 0, "skipped": 0, "enriched": 0,
@@ -79,6 +153,8 @@ def ingest_items(db, items: list[RawItem], enrich: bool = True,
         except Exception:  # noqa: BLE001 - one bad item must not kill the run
             counts["skipped"] += 1
             continue
+        if source_id and not d.get("source_id"):
+            d["source_id"] = source_id
         try:
             with db.begin_nested():  # savepoint: a bad row rolls back only itself
                 if enrich and _needs_enrichment(d) and enriched_used < max_enrich:

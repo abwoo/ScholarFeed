@@ -50,7 +50,7 @@
 - `PaperSource`：每条发现路径一条记录（RSS 源、API、邮件）
 - `Subscription` / `SubscriptionSource`：订阅与其来源（RSS URL、期刊、关键词、作者；`subscription_id + source_type + source_id` 唯一）
 - `Journal`（优先级 tier：1 每日 / 2 隔日 / 3 仅关键词命中）、`ResearchInterest`（关键词 + 簇 + 权重）
-- `FeedItem`（归一化前的原始条目）、`EmailMessage`（仅元数据，解析在 EmailWorker）、`IngestionEvent`、`SyncState`（游标，如 `crossref:last_cursor`）、`FeedHealth`
+- `EmailMessage`（仅元数据，解析在 EmailWorker）、`IngestionEvent`、`SyncState`（游标，如 `crossref:last_cursor`）、`FeedHealth`（`FeedItem` 已于 2026-11-30 删除：除建表外零引用，入库直接写 `Paper` 行）
 - `ReadingState`（已读/星标/进度）、`Bookmark`、`Annotation`、`PDFAsset`（仅开放获取来源，**绝不绕付费墙**）
 - `Digest`：`date`、`title`、`body_markdown`、`paper_ids`（JSON）、`top_n`（默认 3，前 3 篇完整深讲）
 

@@ -25,19 +25,49 @@ enum OPMLParser {
         var feedURL: URL
         var websiteURL: URL?
         var category: String?
+        /// The OPML `type` attribute, preserved so export writes it back
+        /// instead of always writing `type="rss"`. Defaults to `.rss`
+        /// for files that omit it (the common case).
+        var sourceType: SourceType = .rss
+    }
+
+    /// Everything an OPML document holds: feeds plus every category
+    /// outline, in document order — including categories that contain no
+    /// feed. A file with only empty categories has no feeds but still
+    /// has groups worth importing; `parse(_:)` (below) keeps throwing
+    /// `noFeedsFound` for those, this type does not.
+    struct ParsedOPML: Sendable {
+        var feeds: [ImportedFeed]
+        var categories: [String]
     }
 
     /// Parses OPML data into feeds, preserving document order and grouping
     /// each feed under its nearest enclosing category outline.
     static func parse(_ data: Data) throws -> [ImportedFeed] {
+        let document = try parseDocument(data)
+        guard !document.feeds.isEmpty else { throw OPMLError.noFeedsFound }
+        return document.feeds
+    }
+
+    /// Parses OPML data into feeds AND categories. Throws `invalidXML`
+    /// on malformed XML and `noFeedsFound` only when the file holds
+    /// neither feeds nor categories at all — a file of only empty
+    /// categories parses fine, with `feeds` empty and `categories` set.
+    static func parseDocument(_ data: Data) throws -> ParsedOPML {
         let parser = OPMLXMLParser(data: data)
-        let feeds = try parser.parseDocument()
-        guard !feeds.isEmpty else { throw OPMLError.noFeedsFound }
-        return feeds
+        let (feeds, categories) = try parser.parseDocument()
+        guard !feeds.isEmpty || !categories.isEmpty else { throw OPMLError.noFeedsFound }
+        return ParsedOPML(feeds: feeds, categories: categories)
     }
 
     /// Converts parsed feeds into app subscriptions, one collection per
     /// OPML category. Callers persist the returned values.
+    ///
+    /// `categories` is every category outline in the file, including
+    /// empty ones: those become Collections too, so importing a file
+    /// with a feed-less group does not silently drop the group. Pass
+    /// `parseDocument(_:).categories`; the default `[]` keeps the old
+    /// behaviour (collections only for categories that hold a feed).
     ///
     /// Ids are stable, not random: a collection's id is uuid5 of its
     /// category name and a subscription's id is uuid5 of its feed URL
@@ -46,24 +76,30 @@ enum OPMLParser {
     /// store upsert turns the second import into a no-op. A feed URL
     /// that appears twice in one file (e.g. under two categories) is
     /// kept once, under its first category.
-    static func subscriptions(from feeds: [ImportedFeed]) -> (collections: [Collection], subscriptions: [Subscription]) {
+    static func subscriptions(from feeds: [ImportedFeed], categories: [String] = []) -> (collections: [Collection], subscriptions: [Subscription]) {
         var collections: [Collection] = []
         var collectionIDs: [String: UUID] = [:]
         var subscriptions: [Subscription] = []
         var seenSubscriptionIDs: Set<UUID> = []
 
+        func collectionID(for category: String) -> UUID {
+            if let existing = collectionIDs[category] { return existing }
+            let collection = Collection(id: Collection.uuid(forName: category),
+                                        name: category, sortOrder: collections.count)
+            collectionIDs[category] = collection.id
+            collections.append(collection)
+            return collection.id
+        }
+
+        // Empty categories first, in document order: they get a
+        // Collection even though no feed below will reference them.
+        for category in categories {
+            _ = collectionID(for: category)
+        }
+
         for feed in feeds {
             let category = feed.category ?? "Uncategorised"
-            let collectionID: UUID
-            if let existing = collectionIDs[category] {
-                collectionID = existing
-            } else {
-                let collection = Collection(id: Collection.uuid(forName: category),
-                                            name: category, sortOrder: collections.count)
-                collectionIDs[category] = collection.id
-                collections.append(collection)
-                collectionID = collection.id
-            }
+            let collectionID = collectionID(for: category)
             let subscriptionID = Subscription.uuid(forFeedURL: feed.feedURL)
             guard !seenSubscriptionIDs.contains(subscriptionID) else { continue }
             seenSubscriptionIDs.insert(subscriptionID)
@@ -72,11 +108,43 @@ enum OPMLParser {
                 title: feed.title,
                 feedURL: feed.feedURL,
                 websiteURL: feed.websiteURL,
-                sourceType: .rss,
+                sourceType: feed.sourceType,
                 collectionID: collectionID
             ))
         }
         return (collections, subscriptions)
+    }
+
+    /// OPML `type` for a source type. RSS/Atom/JSON map to the standard
+    /// values; anything else (Crossref, TOC, …) is written as its
+    /// display name and read back by `sourceType(forOPMLType:)` below,
+    /// so the round-trip preserves it instead of collapsing to "rss".
+    static func opmlType(for sourceType: SourceType) -> String {
+        switch sourceType {
+        case .rss: return "rss"
+        case .atom: return "atom"
+        case .jsonFeed: return "json"
+        default: return sourceType.rawValue
+        }
+    }
+
+    /// The inverse of `opmlType(for:)`. Unknown or missing values fall
+    /// back to `.rss`, the historical default.
+    static func sourceType(forOPMLType raw: String?) -> SourceType {
+        switch raw?.lowercased() {
+        case "rss": return .rss
+        case "atom": return .atom
+        case "json", "jsonfeed", "json feed": return .jsonFeed
+        case "crossref": return .crossref
+        case "toc": return .toc
+        case "pubmed": return .pubMed
+        case "arxiv": return .arxiv
+        case "europe pmc": return .europePMC
+        case "preprint": return .preprint
+        case "google scholar": return .googleScholar
+        case "scopus": return .scopus
+        default: return .rss
+        }
     }
 
     /// Serialises subscriptions back to OPML 2.0 for export.
@@ -90,21 +158,37 @@ enum OPMLParser {
         for collection in sorted {
             lines.append("    <outline text=\"\(escape(collection.name))\">")
             for sub in subscriptions.filter({ $0.collectionID == collection.id }) {
-                let url = sub.feedURL?.absoluteString ?? ""
-                let site = sub.websiteURL?.absoluteString ?? ""
-                lines.append("      <outline text=\"\(escape(sub.title))\" type=\"rss\" xmlUrl=\"\(escape(url))\" htmlUrl=\"\(escape(site))\"/>")
+                if let line = exportOutline(for: sub, indent: "      ") {
+                    lines.append(line)
+                }
             }
             lines.append("    </outline>")
         }
         // Subscriptions without a collection.
         let ungrouped = subscriptions.filter { $0.collectionID == nil }
         for sub in ungrouped {
-            let url = sub.feedURL?.absoluteString ?? ""
-            lines.append("    <outline text=\"\(escape(sub.title))\" type=\"rss\" xmlUrl=\"\(escape(url))\"/>")
+            if let line = exportOutline(for: sub, indent: "    ") {
+                lines.append(line)
+            }
         }
         lines.append("  </body>")
         lines.append("</opml>")
         return lines.joined(separator: "\n")
+    }
+
+    /// One `<outline …/>` line for a subscription, or nil when the
+    /// subscription has no feed URL: tracker-only subscriptions (DOI /
+    /// keyword, no RSS address) have no OPML feed form, and exporting
+    /// them with an empty `xmlUrl` would re-import as a phantom
+    /// category. `htmlUrl` is written only when a website URL exists.
+    private static func exportOutline(for sub: Subscription, indent: String) -> String? {
+        guard let url = sub.feedURL?.absoluteString else { return nil }
+        var line = "\(indent)<outline text=\"\(escape(sub.title))\" type=\"\(opmlType(for: sub.sourceType))\" xmlUrl=\"\(escape(url))\""
+        if let site = sub.websiteURL?.absoluteString {
+            line += " htmlUrl=\"\(escape(site))\""
+        }
+        line += "/>"
+        return line
     }
 
     private static func escape(_ string: String) -> String {
@@ -121,6 +205,9 @@ enum OPMLParser {
 private final class OPMLXMLParser: NSObject, XMLParserDelegate {
     private let data: Data
     private var feeds: [OPMLParser.ImportedFeed] = []
+    /// Every category outline, in document order, deduped — including
+    /// categories with no feed inside, so import can keep empty groups.
+    private var categories: [String] = []
     private var categoryStack: [String] = []
     /// Parallel stack: true when the matching `<outline>` opened a category
     /// (no xmlUrl), false when it was a feed leaf. End tags pop both stacks,
@@ -130,14 +217,14 @@ private final class OPMLXMLParser: NSObject, XMLParserDelegate {
 
     init(data: Data) { self.data = data }
 
-    func parseDocument() throws -> [OPMLParser.ImportedFeed] {
+    func parseDocument() throws -> ([OPMLParser.ImportedFeed], [String]) {
         let parser = XMLParser(data: data)
         parser.delegate = self
         guard parser.parse() else {
             throw OPMLParser.OPMLError.invalidXML(parseError?.localizedDescription ?? parser.parserError?.localizedDescription ?? "unknown error")
         }
         if let error = parseError { throw error }
-        return feeds
+        return (feeds, categories)
     }
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
@@ -149,11 +236,14 @@ private final class OPMLXMLParser: NSObject, XMLParserDelegate {
                 title: title,
                 feedURL: url,
                 websiteURL: websiteURL,
-                category: categoryStack.last
+                category: categoryStack.last,
+                sourceType: OPMLParser.sourceType(forOPMLType: attributeDict["type"])
             ))
             outlineStack.append(false)
         } else if let text = attributeDict["text"] {
-            // Category outline (no xmlUrl): push for its children.
+            // Category outline (no xmlUrl): push for its children, and
+            // record it even if it ends up holding no feed.
+            if !categories.contains(text) { categories.append(text) }
             categoryStack.append(text)
             outlineStack.append(true)
         } else {

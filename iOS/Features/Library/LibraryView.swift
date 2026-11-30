@@ -2,25 +2,31 @@ import SwiftUI
 
 /// Library: saved papers, reading history, offline PDFs, notes and tags.
 /// Notes and highlights are stored in SwiftData (StoredHighlight);
-/// tags are derived from the saved papers' own keywords — the app never
-/// invents tags for a paper.
+/// tags are the saved papers' own keywords — the app never invents tags
+/// for a paper — and the user can add, rename and delete them (see
+/// TagListView / SavedPapersListView). Deleting a tag only removes that
+/// keyword from the papers that carry it; it never deletes a paper.
+///
+/// Offline PDFs are NOT trusted to the in-memory `downloadedPaperIDs`
+/// set: on launch (and whenever an offline list appears) the Documents
+/// directory is scanned and the index is rebuilt from the files that are
+/// actually there, using the same `<normalisedTitle>.pdf` file name
+/// ReaderView writes. `downloadedPaperIDs` is still updated on
+/// download/delete as a live hint, but the scan is the source of truth.
 ///
 /// Each of the four sections is an entry row into a detail list; every
 /// paper row in every detail list opens the Reader (via
 /// `appState.selectedPaper`, presented by ContentView's `.sheet(item:)`).
 struct LibraryView: View {
     @Environment(AppState.self) private var appState
+    @State private var scannedDownloadedIDs: Set<String> = []
 
     private var downloadedPapers: [Paper] {
-        appState.savedPapers.filter { appState.downloadedPaperIDs.contains($0.id) }
+        searchCorpus(from: appState).filter { scannedDownloadedIDs.contains($0.id) }
     }
 
     private var topTags: [(tag: String, count: Int)] {
-        var counts: [String: Int] = [:]
-        for paper in appState.savedPapers {
-            for keyword in paper.keywords { counts[keyword, default: 0] += 1 }
-        }
-        return counts.map { (tag: $0.key, count: $0.value) }.sorted { $0.count > $1.count }
+        LibraryTagHelpers.topTags(in: appState.savedPapers)
     }
 
     var body: some View {
@@ -56,7 +62,13 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("Library")
+            .onAppear { rescanDownloads() }
         }
+    }
+
+    private func rescanDownloads() {
+        scannedDownloadedIDs = LibraryOfflineScan.scanDownloadedIDs(
+            knownPapers: searchCorpus(from: appState)).ids
     }
 }
 
@@ -77,11 +89,124 @@ private struct LibraryEntryRow: View {
     }
 }
 
+// MARK: - Offline PDF scan (Documents is the source of truth)
+
+/// File-name rule shared with ReaderView: a downloaded PDF lives at
+/// Documents/<normalisedTitle>.pdf. Scanning rebuilds the download index
+/// after a relaunch, when the in-memory `downloadedPaperIDs` set is empty.
+enum LibraryOfflineScan {
+    static func documentsDirectory() -> URL? {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+    }
+
+    static func pdfFileName(for paper: Paper) -> String {
+        Deduplication.normalisedTitle(paper.title) + ".pdf"
+    }
+
+    static func pdfURL(for paper: Paper) -> URL? {
+        documentsDirectory()?.appendingPathComponent(pdfFileName(for: paper))
+    }
+
+    static func isDownloaded(_ paper: Paper) -> Bool {
+        guard let url = pdfURL(for: paper) else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    /// Returns the IDs of the known papers that have a PDF on disk, plus
+    /// how many orphaned PDFs exist (files with no matching known paper —
+    /// e.g. the paper left today's digest and was never saved). Orphans
+    /// are counted, never silently claimed as papers.
+    static func scanDownloadedIDs(knownPapers: [Paper]) -> (ids: Set<String>, orphanCount: Int) {
+        let knownFileNames = Set(knownPapers.map { pdfFileName(for: $0) })
+        let ids = Set(knownPapers.filter { isDownloaded($0) }.map(\.id))
+        let orphanCount: Int
+        if let documents = documentsDirectory(),
+           let files = try? FileManager.default.contentsOfDirectory(atPath: documents.path) {
+            orphanCount = files.filter { $0.hasSuffix(".pdf") && !knownFileNames.contains($0) }.count
+        } else {
+            orphanCount = 0
+        }
+        return (ids, orphanCount)
+    }
+
+    /// Deletes the downloaded file and drops the ID from the in-memory
+    /// index. Returns false when there was no file to delete.
+    @discardableResult
+    static func deleteDownloadedPDF(for paper: Paper, appState: AppState) -> Bool {
+        guard let url = pdfURL(for: paper),
+              FileManager.default.fileExists(atPath: url.path) else { return false }
+        try? FileManager.default.removeItem(at: url)
+        appState.downloadedPaperIDs.remove(paper.id)
+        return true
+    }
+}
+
+// MARK: - Tags (stored in Paper.keywords, no new model field)
+
+/// Tag bookkeeping over the saved papers' keywords. Renaming rewrites the
+/// keyword on every paper that carries it; deleting removes the keyword
+/// from every paper that carries it and never touches the papers
+/// themselves. Edits apply to `AppState.savedPapers` in memory — the same
+/// session-only scope as saving itself, which has no Store persistence
+/// yet; see the report for the persistence follow-up.
+enum LibraryTagHelpers {
+    static func topTags(in papers: [Paper]) -> [(tag: String, count: Int)] {
+        var counts: [String: Int] = [:]
+        for paper in papers {
+            for keyword in paper.keywords { counts[keyword, default: 0] += 1 }
+        }
+        return counts.map { (tag: $0.key, count: $0.value) }.sorted { $0.count > $1.count }
+    }
+
+    static func updateSavedPaper(_ paperID: String, in appState: AppState, transform: (inout Paper) -> Void) {
+        guard let index = appState.savedPapers.firstIndex(where: { $0.id == paperID }) else { return }
+        var paper = appState.savedPapers[index]
+        transform(&paper)
+        appState.savedPapers[index] = paper
+    }
+
+    static func addTag(_ tag: String, to paper: Paper, in appState: AppState) {
+        let trimmed = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        updateSavedPaper(paper.id, in: appState) { paper in
+            if !paper.keywords.contains(trimmed) { paper.keywords.append(trimmed) }
+        }
+    }
+
+    static func removeTag(_ tag: String, from paper: Paper, in appState: AppState) {
+        updateSavedPaper(paper.id, in: appState) { paper in
+            paper.keywords.removeAll { $0 == tag }
+        }
+    }
+
+    static func renameTag(_ old: String, to new: String, in appState: AppState) {
+        let trimmed = new.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != old else { return }
+        for paper in appState.savedPapers where paper.keywords.contains(old) {
+            updateSavedPaper(paper.id, in: appState) { paper in
+                paper.keywords = paper.keywords.map { $0 == old ? trimmed : $0 }
+                // Merging into an existing tag must not duplicate it.
+                var seen = Set<String>()
+                paper.keywords = paper.keywords.filter { seen.insert($0).inserted }
+            }
+        }
+    }
+
+    static func deleteTag(_ tag: String, in appState: AppState) {
+        for paper in appState.savedPapers where paper.keywords.contains(tag) {
+            removeTag(tag, from: paper, in: appState)
+        }
+    }
+}
+
 /// Shared paper-row list used by the detail pages: every row opens the
 /// Reader via `appState.selectedPaper`.
 private struct PaperListView: View {
     @Environment(AppState.self) private var appState
     var papers: [Paper]
+    /// When set (offline list), a trailing swipe action deletes the
+    /// downloaded file for that paper.
+    var onDeleteDownloaded: ((Paper) -> Void)? = nil
 
     var body: some View {
         ForEach(papers) { paper in
@@ -91,62 +216,134 @@ private struct PaperListView: View {
             .buttonStyle(.plain)
             .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
             .listRowBackground(Color.clear)
+            .ifLet(onDeleteDownloaded) { view, action in
+                view.swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button("删除文件", role: .destructive) { action(paper) }
+                }
+            }
         }
     }
 }
 
 private struct SavedPapersListView: View {
     @Environment(AppState.self) private var appState
+    @State private var taggingPaper: Paper?
+    @State private var newTagText = ""
 
     var body: some View {
         List {
             if appState.savedPapers.isEmpty {
-                Text("暂无收藏。在论文页点书签即可收藏。")
-                    .foregroundStyle(.secondary)
+                ContentUnavailableView {
+                    Label("暂无收藏", systemImage: "bookmark")
+                } description: {
+                    Text("在论文页点书签即可收藏。")
+                } actions: {
+                    Button("去 Today 看看") { appState.selectedTab = .today }
+                    Button("去 Feeds 看看") { appState.selectedTab = .feeds }
+                }
             } else {
-                PaperListView(papers: appState.savedPapers)
+                ForEach(appState.savedPapers) { paper in
+                    Button { appState.selectedPaper = paper } label: {
+                        PaperRowView(paper: paper, isSaved: true)
+                    }
+                    .buttonStyle(.plain)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                    .listRowBackground(Color.clear)
+                    .contextMenu {
+                        Button {
+                            taggingPaper = paper
+                            newTagText = ""
+                        } label: {
+                            Label("添加标签…", systemImage: "tag")
+                        }
+                    }
+                }
             }
         }
         .navigationTitle("收藏")
+        .alert("添加标签", isPresented: Binding(
+            get: { taggingPaper != nil },
+            set: { if !$0 { taggingPaper = nil } }
+        )) {
+            TextField("标签名", text: $newTagText)
+            Button("添加") {
+                if let paper = taggingPaper {
+                    LibraryTagHelpers.addTag(newTagText, to: paper, in: appState)
+                }
+                taggingPaper = nil
+            }
+            Button("取消", role: .cancel) { taggingPaper = nil }
+        } message: {
+            if let paper = taggingPaper {
+                Text("给“\(paper.title)”打标签，标签存在论文的关键词里。")
+            }
+        }
     }
 }
 
 private struct DownloadedPapersListView: View {
     @Environment(AppState.self) private var appState
+    @State private var scannedIDs: Set<String> = []
+    @State private var orphanCount = 0
 
     private var downloaded: [Paper] {
-        appState.savedPapers.filter { appState.downloadedPaperIDs.contains($0.id) }
+        searchCorpus(from: appState).filter { scannedIDs.contains($0.id) }
     }
 
     var body: some View {
         List {
             if downloaded.isEmpty {
-                Text("暂无离线 PDF。在论文页下载后可离线阅读。")
-                    .foregroundStyle(.secondary)
+                ContentUnavailableView {
+                    Label("暂无离线 PDF", systemImage: "arrow.down.doc")
+                } description: {
+                    Text("在论文页下载后可离线阅读。")
+                } actions: {
+                    Button("去 Today 看看") { appState.selectedTab = .today }
+                    Button("去 Feeds 看看") { appState.selectedTab = .feeds }
+                }
             } else {
-                PaperListView(papers: downloaded)
+                PaperListView(papers: downloaded) { paper in
+                    LibraryOfflineScan.deleteDownloadedPDF(for: paper, appState: appState)
+                    rescan()
+                }
+                if orphanCount > 0 {
+                    Text("另有 \(orphanCount) 个已下载文件找不到对应的论文（可能已不在今日日报与收藏中），未列出。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .navigationTitle("离线 PDF")
+        .onAppear { rescan() }
+    }
+
+    private func rescan() {
+        let result = LibraryOfflineScan.scanDownloadedIDs(knownPapers: searchCorpus(from: appState))
+        scannedIDs = result.ids
+        orphanCount = result.orphanCount
     }
 }
 
 private struct TagListView: View {
     @Environment(AppState.self) private var appState
+    @State private var renamingTag: String?
+    @State private var renameText = ""
 
     private var topTags: [(tag: String, count: Int)] {
-        var counts: [String: Int] = [:]
-        for paper in appState.savedPapers {
-            for keyword in paper.keywords { counts[keyword, default: 0] += 1 }
-        }
-        return counts.map { (tag: $0.key, count: $0.value) }.sorted { $0.count > $1.count }
+        LibraryTagHelpers.topTags(in: appState.savedPapers)
     }
 
     var body: some View {
         List {
             if topTags.isEmpty {
-                Text("收藏论文后按关键词自动生成标签。")
-                    .foregroundStyle(.secondary)
+                ContentUnavailableView {
+                    Label("暂无标签", systemImage: "tag")
+                } description: {
+                    Text("收藏论文后，在收藏列表长按论文即可添加标签。")
+                } actions: {
+                    Button("去 Today 看看") { appState.selectedTab = .today }
+                    Button("去 Feeds 看看") { appState.selectedTab = .feeds }
+                }
             } else {
                 ForEach(topTags, id: \.tag) { item in
                     NavigationLink {
@@ -158,10 +355,38 @@ private struct TagListView: View {
                             Text("\(item.count)").foregroundStyle(.secondary)
                         }
                     }
+                    .contextMenu {
+                        Button {
+                            renamingTag = item.tag
+                            renameText = item.tag
+                        } label: {
+                            Label("重命名…", systemImage: "pencil")
+                        }
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button("删除标签", role: .destructive) {
+                            LibraryTagHelpers.deleteTag(item.tag, in: appState)
+                        }
+                    }
                 }
             }
         }
         .navigationTitle("标签")
+        .alert("重命名标签", isPresented: Binding(
+            get: { renamingTag != nil },
+            set: { if !$0 { renamingTag = nil } }
+        )) {
+            TextField("新标签名", text: $renameText)
+            Button("保存") {
+                if let old = renamingTag {
+                    LibraryTagHelpers.renameTag(old, to: renameText, in: appState)
+                }
+                renamingTag = nil
+            }
+            Button("取消", role: .cancel) { renamingTag = nil }
+        } message: {
+            Text("重命名会改掉所有带此标签的论文上的关键词，不会删除论文。")
+        }
     }
 }
 
@@ -176,10 +401,27 @@ private struct TagPapersListView: View {
     var body: some View {
         List {
             if papers.isEmpty {
-                Text("该标签下暂无论文。")
-                    .foregroundStyle(.secondary)
+                ContentUnavailableView {
+                    Label("该标签下暂无论文", systemImage: "tag")
+                } description: {
+                    Text("标签可能已被重命名或删除。")
+                } actions: {
+                    Button("去 Today 看看") { appState.selectedTab = .today }
+                }
             } else {
-                PaperListView(papers: papers)
+                ForEach(papers) { paper in
+                    Button { appState.selectedPaper = paper } label: {
+                        PaperRowView(paper: paper, isSaved: appState.isSaved(paper))
+                    }
+                    .buttonStyle(.plain)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                    .listRowBackground(Color.clear)
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button("去掉标签", role: .destructive) {
+                            LibraryTagHelpers.removeTag(tag, from: paper, in: appState)
+                        }
+                    }
+                }
             }
         }
         .navigationTitle(tag)
@@ -197,15 +439,20 @@ private struct ReadingHistoryListView: View {
     /// the app currently holds. Entries whose paper is no longer available
     /// still show their title and date, but have no Reader to open.
     private func paper(for entry: ReadingHistoryEntry) -> Paper? {
-        Deduplication.deduplicate(appState.todayPapers + appState.savedPapers)
-            .first { $0.id == entry.paperID }
+        searchCorpus(from: appState).first { $0.id == entry.paperID }
     }
 
     var body: some View {
         List {
             if sortedHistory.isEmpty {
-                Text("暂无阅读记录。")
-                    .foregroundStyle(.secondary)
+                ContentUnavailableView {
+                    Label("暂无阅读记录", systemImage: "clock")
+                } description: {
+                    Text("打开一篇论文后，这里会留下阅读记录。")
+                } actions: {
+                    Button("去 Today 看看") { appState.selectedTab = .today }
+                    Button("去 Feeds 看看") { appState.selectedTab = .feeds }
+                }
             } else {
                 ForEach(sortedHistory) { entry in
                     if let paper = paper(for: entry) {
@@ -230,5 +477,20 @@ private struct ReadingHistoryListView: View {
             }
         }
         .navigationTitle("阅读历史")
+    }
+}
+
+// MARK: - Small conditional-modifier helper (keeps PaperListView readable)
+
+extension View {
+    /// Applies `transform` only when `value` is non-nil. Used for the
+    /// optional swipe-to-delete action on paper rows.
+    @ViewBuilder
+    func ifLet<T, Content: View>(_ value: T?, transform: (Self, T) -> Content) -> some View {
+        if let value {
+            transform(self, value)
+        } else {
+            self
+        }
     }
 }

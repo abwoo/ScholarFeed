@@ -36,7 +36,8 @@ def poll_sources(source_specs: list[dict], since: dt.datetime | None = None,
                  seen_dois: set[str] | None = None,
                  keywords: list[str] | None = None,
                  trusted_source: bool = False,
-                 db=None, enrich: bool = True, max_enrich: int = 8) -> dict:
+                 db=None, enrich: bool = True, max_enrich: int = 8,
+                 mailto: str = "") -> dict:
     """source_specs: [{source_type, source_id, ...}]. Returns counts + new items.
 
     keywords (optional, generic): forwarded to adapters that support
@@ -55,6 +56,11 @@ def poll_sources(source_specs: list[dict], since: dt.datetime | None = None,
     returns the items, as before. Ingest failure never fails the poll:
     it is recorded in report["ingest"] and the fetched items are still
     returned.
+    ``mailto``: polite-pool contact email forwarded to Crossref
+    enrichment (ingest_items); empty means the anonymous pool — never
+    invented. Each fetched item is tagged with its spec's source_id in
+    RawItem.extra so the writer can stamp Paper.source_id per source
+    even though the batch is ingested in one call.
     """
     since = since or (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1))
     limiter = RateLimiter()
@@ -78,6 +84,8 @@ def poll_sources(source_specs: list[dict], since: dt.datetime | None = None,
             else:
                 items = adapter.fetch(since=since)
             new, dup = batch_dedup(items, seen_dois)
+            for it in new:
+                it.extra.setdefault("source_id", sid)
             report["sources"].append({"type": stype, "id": sid, "fetched": len(items),
                                      "new": len(new), "duplicates": len(dup),
                                      "trusted_source": spec_trusted})
@@ -91,7 +99,7 @@ def poll_sources(source_specs: list[dict], since: dt.datetime | None = None,
         try:
             from ingestion.writer import ingest_items
             report["ingest"] = ingest_items(db, all_new, enrich=enrich,
-                                            max_enrich=max_enrich)
+                                            mailto=mailto, max_enrich=max_enrich)
         except Exception as e:  # noqa: BLE001 - ingest failure never fails the poll
             report["ingest"] = {"stored": 0, "duplicates": 0, "skipped": len(all_new),
                                 "enriched": 0, "persisted": False, "error": str(e)}

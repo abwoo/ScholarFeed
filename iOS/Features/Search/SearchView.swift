@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// Search: local full-text search over the papers the app already holds
-/// (today's digest + saved papers), ranked title > authors/journal >
-/// abstract > keywords. No network search is faked: when the backend is
-/// configured, the same query is also sent to /api/v1/search.
+/// Search: local full-text search over every paper the app already holds
+/// (today's digest + saved papers + the papers behind the reading history,
+/// deduplicated), ranked title > authors/journal > abstract > keywords.
+/// No network search is faked: when the backend is configured, the same
+/// query is also sent to /api/v1/search.
 ///
 /// Saved searches are user-added only: nothing is pre-seeded. @AppStorage
 /// cannot store an array, so the list is JSON-encoded into Data under the
@@ -15,6 +16,8 @@ struct SearchView: View {
     @State private var query = ""
     @State private var backendResults: [Paper] = []
     @State private var backendError: String?
+    @State private var filterID = ""
+    @State private var sortOrder: SearchSort = .relevance
 
     private var savedSearches: [String] {
         get {
@@ -26,11 +29,55 @@ struct SearchView: View {
     }
 
     private var corpus: [Paper] {
-        Deduplication.deduplicate(appState.todayPapers + appState.savedPapers)
+        searchCorpus(from: appState)
     }
 
     private var localResults: [SearchEngine.ScoredPaper] {
-        SearchEngine.search(query, in: corpus)
+        sortedLocalResults(SearchEngine.search(query, in: corpus).filter { matchesFilter($0.paper) })
+    }
+
+    /// Backend results get the same source/collection filter; date sorts
+    /// apply to them too, relevance keeps the backend's own order.
+    private var filteredBackendResults: [Paper] {
+        let filtered = backendResults.filter { matchesFilter($0) }
+        switch sortOrder {
+        case .relevance: return filtered
+        case .newest: return filtered.sorted { ($0.publishedAt ?? .distantPast) > ($1.publishedAt ?? .distantPast) }
+        case .oldest: return filtered.sorted { ($0.publishedAt ?? .distantFuture) < ($1.publishedAt ?? .distantFuture) }
+        }
+    }
+
+    private func sortedLocalResults(_ results: [SearchEngine.ScoredPaper]) -> [SearchEngine.ScoredPaper] {
+        switch sortOrder {
+        case .relevance: return results
+        case .newest: return results.sorted { ($0.paper.publishedAt ?? .distantPast) > ($1.paper.publishedAt ?? .distantPast) }
+        case .oldest: return results.sorted { ($0.paper.publishedAt ?? .distantFuture) < ($1.paper.publishedAt ?? .distantFuture) }
+        }
+    }
+
+    /// One Picker covers both axes: "c:<collection-UUID>" filters by the
+    /// user-defined collection (分类) the paper's subscription belongs to,
+    /// "s:<subscription title>" filters by a single subscription. A paper
+    /// matches a collection when the subscription whose title equals the
+    /// paper's source sits in that collection; papers from sources the app
+    /// does not know (e.g. backend-only results) only match "全部来源".
+    private var filterOptions: [(id: String, label: String)] {
+        var options: [(id: String, label: String)] = [("", "全部来源")]
+        options += appState.collections.map { ("c:\($0.id.uuidString)", "分类：\($0.name)") }
+        options += appState.subscriptions.map { ("s:\($0.title)", "订阅：\($0.title)") }
+        return options
+    }
+
+    private func matchesFilter(_ paper: Paper) -> Bool {
+        if filterID.isEmpty { return true }
+        if filterID.hasPrefix("c:") {
+            guard let collectionID = UUID(uuidString: String(filterID.dropFirst(2))) else { return false }
+            return appState.subscriptions.first { $0.title == paper.source }?.collectionID == collectionID
+        }
+        if filterID.hasPrefix("s:") {
+            return paper.source == String(filterID.dropFirst(2))
+        }
+        return true
     }
 
     private var trimmedQuery: String {
@@ -70,7 +117,21 @@ struct SearchView: View {
                             }
                         }
                     }
-                    if localResults.isEmpty && backendResults.isEmpty {
+                    Section {
+                        Picker("筛选", selection: $filterID) {
+                            ForEach(filterOptions, id: \.id) { option in
+                                Text(option.label).tag(option.id)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        Picker("排序", selection: $sortOrder) {
+                            ForEach(SearchSort.allCases, id: \.self) { sort in
+                                Text(sort.displayName).tag(sort)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                    }
+                    if localResults.isEmpty && filteredBackendResults.isEmpty {
                         ContentUnavailableView.search(text: query)
                     } else {
                         Section("本地结果") {
@@ -83,9 +144,9 @@ struct SearchView: View {
                                 .listRowBackground(Color.clear)
                             }
                         }
-                        if !backendResults.isEmpty {
+                        if !filteredBackendResults.isEmpty {
                             Section("后端结果") {
-                                ForEach(backendResults) { paper in
+                                ForEach(filteredBackendResults) { paper in
                                     Button { appState.selectedPaper = paper } label: {
                                         PaperRowView(paper: paper, isSaved: appState.isSaved(paper))
                                     }
@@ -136,13 +197,13 @@ struct SearchView: View {
 }
 
 /// Results for one user-saved search term, run over the local corpus
-/// (today's digest + saved papers). Tapping a paper opens the Reader.
+/// (today's digest + saved papers + reading history). Tapping a paper opens the Reader.
 private struct SavedSearchResultsView: View {
     @Environment(AppState.self) private var appState
     var term: String
 
     private var results: [SearchEngine.ScoredPaper] {
-        SearchEngine.search(term, in: Deduplication.deduplicate(appState.todayPapers + appState.savedPapers))
+        SearchEngine.search(term, in: searchCorpus(from: appState))
     }
 
     var body: some View {
@@ -162,4 +223,32 @@ private struct SavedSearchResultsView: View {
         }
         .navigationTitle(term)
     }
+}
+
+/// Sort order for search results. Relevance is SearchEngine's own
+/// title > authors/journal > abstract > keywords ranking; the date
+/// orders re-sort that same result set.
+enum SearchSort: String, CaseIterable {
+    case relevance, newest, oldest
+
+    var displayName: String {
+        switch self {
+        case .relevance: return "相关度"
+        case .newest: return "日期倒序"
+        case .oldest: return "日期正序"
+        }
+    }
+}
+
+/// The full local corpus: today's digest + saved papers + the papers
+/// behind the reading history, deduplicated. History entries only store a
+/// paperID and a title, so an entry whose paper is no longer in today's
+/// digest or the saved list cannot be recovered as a Paper and is skipped
+/// — the corpus never invents a paper from a bare history title.
+func searchCorpus(from appState: AppState) -> [Paper] {
+    let held = Deduplication.deduplicate(appState.todayPapers + appState.savedPapers)
+    let historyPapers = appState.readingHistory.compactMap { entry in
+        held.first { $0.id == entry.paperID }
+    }
+    return Deduplication.deduplicate(held + historyPapers)
 }

@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from api.deps import get_db
-from models import Paper
+from models import Paper, ReadingState
 
 router = APIRouter()
 
@@ -23,12 +23,14 @@ def public_id(p: Paper) -> str:
     return p.doi if p.doi else str(p.id)
 
 
-def paper_to_dict(p: Paper) -> dict:
+def paper_to_dict(p: Paper, read: bool | None = None) -> dict:
     """Serialise one Paper. Both snake_case (DB column names) and camelCase
     (iOS client keys) are emitted so existing consumers keep working while
     the iOS client can decode directly. Authors are emitted as objects
     ({familyName, givenName}) for the iOS Paper type; author_names keeps the
-    plain string list."""
+    plain string list. ``read`` is the caller's ReadingState for this
+    paper (True/False) or None when the caller did not resolve it —
+    None means "unknown here", never "unread"."""
     authors = [{"familyName": a.name, "givenName": None} for a in p.authors]
     published = None
     if p.published_date is not None:
@@ -52,6 +54,8 @@ def paper_to_dict(p: Paper) -> dict:
         "url": p.url, "pdf_url": p.pdf_url, "pdfUrl": p.pdf_url,
         "keywords": p.keywords or [],
         "relevance_score": p.relevance_score, "relevanceScore": p.relevance_score,
+        "read": read,
+        "source_id": p.source_id,
         "authors": authors, "author_names": [a.name for a in p.authors],
         "versions": [{"version": i + 1, "identifier": v.identifier,
                       "version_label": v.version_label, "url": v.url}
@@ -71,9 +75,119 @@ def resolve_paper(db: Session, paper_id: str) -> Paper | None:
 
 
 @router.get("/")
-def list_papers(limit: int = 20, offset: int = 0, db: Session = Depends(get_db)):
-    rows = db.query(Paper).order_by(Paper.published_date.desc()).limit(limit).offset(offset).all()
-    return [paper_to_dict(p) for p in rows]
+def list_papers(limit: int = 20, offset: int = 0, read_status: str = "all",
+                subscription_id: str | None = None, user_id: int = 1,
+                db: Session = Depends(get_db)):
+    """List papers, newest first.
+
+    ``read_status``: all (default) | read | unread. Unread means no
+    ReadingState row with read=True for this user — a paper with no
+    ReadingState row at all is unread, never pre-marked read.
+    ``subscription_id``: the per-subscription view (chosen over a
+    separate GET /feeds/{id}/items endpoint so there is exactly one
+    paper-listing surface). Accepts a subscription's integer db_id, its
+    stable UUID string, or a raw feed URL / source_id string, which
+    filters on Paper.source_id directly; an unknown subscription id
+    404s, a raw URL that matches nothing returns [].
+    """
+    if read_status not in ("all", "read", "unread"):
+        raise HTTPException(status_code=400,
+                            detail="read_status must be all, read or unread")
+    q = db.query(Paper)
+    if subscription_id:
+        from api.routers.subscriptions import resolve_subscription, subscription_source_ids
+        ident = subscription_id.strip()
+        if ident.startswith(("http://", "https://")):
+            wanted = [ident]
+        else:
+            sub = resolve_subscription(db, user_id, ident)
+            if sub is None:
+                raise HTTPException(status_code=404, detail="subscription not found")
+            wanted = subscription_source_ids(sub)
+        q = q.filter(Paper.source_id.in_(wanted))
+    if read_status != "all":
+        read_ids = {r[0] for r in db.query(ReadingState.paper_id).filter(
+            ReadingState.user_id == user_id, ReadingState.read == True).all()}  # noqa: E712
+        if read_status == "read":
+            # No read rows at all: match nothing (ids are positive).
+            q = q.filter(Paper.id.in_(read_ids)) if read_ids else q.filter(Paper.id == -1)
+        else:
+            q = q.filter(~Paper.id.in_(read_ids)) if read_ids else q
+    rows = q.order_by(Paper.published_date.desc()).limit(limit).offset(offset).all()
+    read_ids = {r[0] for r in db.query(ReadingState.paper_id).filter(
+        ReadingState.user_id == user_id, ReadingState.read == True).all()}  # noqa: E712
+    return [paper_to_dict(p, read=(p.id in read_ids)) for p in rows]
+
+
+def _set_read(db: Session, user_id: int, paper: Paper, read: bool) -> dict:
+    """Upsert the ReadingState row for one user + paper. Read state is
+    keyed by the paper's integer id (the DOI is only the public API id;
+    resolve_paper already mapped DOI -> row, so the state is unambiguous)."""
+    row = (db.query(ReadingState)
+           .filter(ReadingState.user_id == user_id,
+                   ReadingState.paper_id == paper.id).first())
+    if row is None:
+        row = ReadingState(user_id=user_id, paper_id=paper.id, read=read)
+        db.add(row)
+    else:
+        row.read = read
+    db.commit()
+    db.refresh(row)
+    return {"paper_id": public_id(paper), "db_id": paper.id, "read": row.read}
+
+
+@router.post("/read-all")
+def mark_all_read(subscription_id: str | None = None, user_id: int = 1,
+                  db: Session = Depends(get_db)):
+    """Mark every paper read for this user (optionally only the papers
+    of one subscription — same subscription_id forms as GET /papers/).
+    Papers already marked read are left untouched; papers with no row
+    get one. Returns how many papers were newly marked read."""
+    q = db.query(Paper)
+    if subscription_id:
+        from api.routers.subscriptions import resolve_subscription, subscription_source_ids
+        ident = subscription_id.strip()
+        if ident.startswith(("http://", "https://")):
+            wanted = [ident]
+        else:
+            sub = resolve_subscription(db, user_id, ident)
+            if sub is None:
+                raise HTTPException(status_code=404, detail="subscription not found")
+            wanted = subscription_source_ids(sub)
+        q = q.filter(Paper.source_id.in_(wanted))
+    paper_ids = [r[0] for r in q.with_entities(Paper.id).all()]
+    already = {r[0] for r in db.query(ReadingState.paper_id).filter(
+        ReadingState.user_id == user_id, ReadingState.read == True).all()}  # noqa: E712
+    marked = 0
+    for pid in paper_ids:
+        if pid in already:
+            continue
+        row = (db.query(ReadingState)
+               .filter(ReadingState.user_id == user_id,
+                       ReadingState.paper_id == pid).first())
+        if row is None:
+            db.add(ReadingState(user_id=user_id, paper_id=pid, read=True))
+        else:
+            row.read = True
+        marked += 1
+    db.commit()
+    return {"marked_read": marked, "total_papers": len(paper_ids)}
+
+
+@router.post("/{paper_id:path}/read")
+def mark_paper_read(paper_id: str, user_id: int = 1, db: Session = Depends(get_db)):
+    p = resolve_paper(db, paper_id)
+    if not p:
+        raise HTTPException(status_code=404, detail="paper not found")
+    return _set_read(db, user_id, p, True)
+
+
+@router.post("/{paper_id:path}/unread")
+def mark_paper_unread(paper_id: str, user_id: int = 1, db: Session = Depends(get_db)):
+    p = resolve_paper(db, paper_id)
+    if not p:
+        raise HTTPException(status_code=404, detail="paper not found")
+    return _set_read(db, user_id, p, False)
 
 
 # ---------------------------------------------------------------------------
@@ -199,8 +313,11 @@ def post_paper_summary(paper_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/{paper_id:path}")
-def get_paper(paper_id: str, db: Session = Depends(get_db)):
+def get_paper(paper_id: str, user_id: int = 1, db: Session = Depends(get_db)):
     p = resolve_paper(db, paper_id)
     if not p:
         raise HTTPException(status_code=404, detail="paper not found")
-    return paper_to_dict(p)
+    row = (db.query(ReadingState)
+           .filter(ReadingState.user_id == user_id,
+                   ReadingState.paper_id == p.id).first())
+    return paper_to_dict(p, read=(row.read if row is not None else False))

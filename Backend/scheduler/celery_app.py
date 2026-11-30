@@ -23,5 +23,13 @@ celery_app.conf.update(
             "task": "scheduler.tasks.poll_tier1",
             "schedule": 3600.0,
         },
+        # Feed-health sweep: every 6 h, check every enabled subscription
+        # source and persist the results (see scheduler/tasks.py
+        # check_all_feed_health). Same task is triggerable on demand via
+        # POST /health/feeds/check.
+        "feed-health-6h": {
+            "task": "scheduler.tasks.check_all_feed_health",
+            "schedule": 21600.0,
+        },
     },
 )

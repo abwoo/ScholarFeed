@@ -37,3 +37,16 @@ def feed_health(db: Session = Depends(get_db)):
         seen.add(r.source_id)
         latest.append(feed_health_to_dict(r))
     return {"feeds": latest}
+
+
+@router.post("/health/feeds/check")
+def trigger_feed_health_check(user_id: int = 1):
+    """Manually trigger the same sweep the 6-hourly beat runs
+    (scheduler.tasks.check_all_feed_health): check every enabled
+    subscription source for this user and persist the results to
+    FeedHealth. Runs synchronously in the request — each source fetch
+    is a real network call, so a user with many feeds waits for the
+    sweep to finish. Returns the per-source results; an empty
+    subscription list returns checked 0, never an error."""
+    import scheduler.tasks as tasks
+    return tasks.check_all_feed_health.run(user_id=user_id)

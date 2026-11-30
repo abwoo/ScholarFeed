@@ -8,36 +8,65 @@ struct PaperRowView: View {
     var isSaved: Bool = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 8) {
-                Text(paper.title)
-                    .font(SFFont.paperTitle)
-                    .foregroundStyle(SFColor.text)
-                    .lineLimit(3)
-                Spacer(minLength: 4)
-                if isSaved {
-                    Image(systemName: "bookmark.fill")
+        HStack(alignment: .top, spacing: 10) {
+            // Cover thumbnail, RSS only (Paper.imageURL, filled by
+            // RSSClient from enclosure / media:content / media:thumbnail).
+            // AsyncImage phases .empty/.failure render nothing at all, so
+            // a missing or failed image never leaves a placeholder gap or
+            // a broken frame in the row.
+            if let imageURL = paper.imageURL {
+                AsyncImage(url: imageURL) { phase in
+                    if case .success(let image) = phase {
+                        image.resizable().scaledToFill()
+                            .frame(width: 64, height: 64)
+                            .clipped()
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .top, spacing: 8) {
+                    Text(paper.title)
+                        .font(SFFont.paperTitle)
+                        .foregroundStyle(SFColor.text)
+                        .lineLimit(3)
+                    Spacer(minLength: 4)
+                    if isSaved {
+                        Image(systemName: "bookmark.fill")
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("已收藏")
+                    }
+                }
+                if isDeepDive { DeepDiveBadge() }
+                HStack(spacing: 6) {
+                    if let journal = paper.journal {
+                        Text(journal).font(SFFont.journal)
+                    }
+                    // Source name (subscription title / feed name). Shown
+                    // on its own only when it is not already the journal
+                    // line above — RSS fills both from the same feed title.
+                    if !paper.source.isEmpty, paper.source != paper.journal {
+                        Text(paper.source).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let date = paper.publishedAt {
+                        Text(date, style: .date).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if paper.openAccess {
+                        Text("OA").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    }
+                }
+                if let abstract = paper.abstract, !abstract.isEmpty {
+                    Text(abstract)
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .accessibilityLabel("已收藏")
+                        .lineLimit(2)
                 }
-            }
-            if isDeepDive { DeepDiveBadge() }
-            HStack(spacing: 6) {
-                if let journal = paper.journal {
-                    Text(journal).font(SFFont.journal)
+                if !paper.authorSummary.isEmpty {
+                    Text(paper.authorSummary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
-                if let date = paper.publishedAt {
-                    Text(date, style: .date).font(.caption).foregroundStyle(.secondary)
+                if !paper.keywords.isEmpty {
+                    KeywordChipRow(keywords: Array(paper.keywords.prefix(3)))
                 }
-                if paper.openAccess {
-                    Text("OA").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                }
-            }
-            if !paper.authorSummary.isEmpty {
-                Text(paper.authorSummary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            if !paper.keywords.isEmpty {
-                KeywordChipRow(keywords: Array(paper.keywords.prefix(3)))
             }
         }
         .padding(SFSpacing.cardPadding)

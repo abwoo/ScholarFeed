@@ -129,7 +129,12 @@ def import_opml(opml_text: str, user_id: int = 1, db: Session = Depends(get_db))
         url = normalize_feed_url(entry.get("url") or "")
         if not url or url in existing:
             continue
-        sub = Subscription(user_id=user_id, name=entry.get("name") or url, kind="feed")
+        # The OPML htmlUrl is the subscription's website URL — persist it
+        # on the Subscription instead of dropping it (it used to be
+        # parsed and discarded; export then wrote htmlUrl="").
+        website_url = (entry.get("html_url") or "").strip() or None
+        sub = Subscription(user_id=user_id, name=entry.get("name") or url, kind="feed",
+                           website_url=website_url)
         db.add(sub)
         db.flush()
         db.add(SubscriptionSource(subscription_id=sub.id, source_type=SourceType.RSS,
@@ -243,6 +248,6 @@ def export_feeds_opml(user_id: int = 1, db: Session = Depends(get_db)):
             .filter(Subscription.user_id == user_id)
             .order_by(SubscriptionSource.id).all())
     entries = [{"name": sub.name or src.source_id, "url": src.source_id,
-                "html_url": "", "category": src.category or ""}
+                "html_url": sub.website_url or "", "category": src.category or ""}
                for src, sub in rows]
     return {"opml": export_opml(entries)}

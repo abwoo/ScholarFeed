@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftData
 import PDFKit
+import SafariServices
 @preconcurrency import Translation
 
 /// Reader: title, authors, abstract, DOI, date, journal, keywords, PDF,
@@ -34,6 +35,17 @@ struct ReaderView: View {
     @State private var paperSummary: PaperSummary?
     @State private var isLoadingSummary = false
     @State private var summaryError: String?
+    @State private var isShowingSafari = false
+    @State private var safariURL: URL?
+
+    /// The article itself (not an export): DOI first, else the PDF / feed
+    /// link. Nil when the paper has neither — nothing is invented.
+    private var articleURL: URL? {
+        if let doi = paper.doi, !doi.isEmpty, let url = URL(string: "https://doi.org/\(doi)") {
+            return url
+        }
+        return paper.pdfUrl
+    }
 
     private var highlights: [Highlight] {
         storedHighlights.filter { $0.paperID == paper.id }.map { $0.toHighlight() }
@@ -72,6 +84,12 @@ struct ReaderView: View {
                     PDFReaderSheet(url: pdfURL, title: paper.title)
                 }
             }
+            .sheet(isPresented: $isShowingSafari) {
+                if let safariURL {
+                    SafariView(url: safariURL)
+                        .ignoresSafeArea()
+                }
+            }
             .alert("下载", isPresented: Binding(get: { downloadMessage != nil }, set: { if !$0 { downloadMessage = nil } })) {
                 Button("好", role: .cancel) { downloadMessage = nil }
             } message: {
@@ -107,6 +125,19 @@ struct ReaderView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
+            // Cover image, RSS only (Paper.imageURL). A missing or failed
+            // image renders nothing — no placeholder, no broken frame.
+            if let imageURL = paper.imageURL {
+                AsyncImage(url: imageURL) { phase in
+                    if case .success(let image) = phase {
+                        image.resizable().scaledToFill()
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 180)
+                            .clipped()
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                }
+            }
             Text(paper.title).font(SFFont.paperTitleLarge)
             if !paper.authors.isEmpty {
                 Text(paper.authors.map(\.displayName).joined(separator: ", "))
@@ -240,12 +271,34 @@ struct ReaderView: View {
                 .buttonStyle(.bordered)
                 .disabled(paper.pdfUrl == nil || isDownloading)
             }
-            if let pdfURL = paper.pdfUrl {
-                Link("打开原文", destination: pdfURL)
+            if articleURL != nil {
+                Button {
+                    safariURL = articleURL
+                    isShowingSafari = true
+                } label: {
+                    Label("打开原文", systemImage: "safari")
+                }
+                .buttonStyle(.bordered)
+                if let articleURL {
+                    // Secondary option: leave the app for the system browser.
+                    Link("在 Safari 中打开", destination: articleURL)
+                        .font(.caption)
+                }
             } else {
                 Text("无原文链接。付费论文请通过机构权限或 OA 入口访问，本应用不绕过付费墙。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+            if let articleURL {
+                // Share the article itself (title + original link), not
+                // just a citation export.
+                ShareLink("分享文章", item: articleURL, subject: Text(paper.title), message: Text(paper.title))
+            }
+            if localPDFURL != nil {
+                Button("删除已下载的 PDF", role: .destructive) {
+                    deleteDownloadedPDF()
+                }
+                .buttonStyle(.bordered)
             }
             HStack(spacing: 12) {
                 ShareLink("导出 BibTeX", item: bibTeX(for: paper))
@@ -324,6 +377,18 @@ struct ReaderView: View {
         }
     }
 
+    /// Deletes the downloaded PDF file and drops the paper from the
+    /// in-memory download index, so the Library offline list (which
+    /// rebuilds itself by scanning Documents on launch) no longer lists it.
+    private func deleteDownloadedPDF() {
+        let fileName = Deduplication.normalisedTitle(paper.title) + ".pdf"
+        if let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+            try? FileManager.default.removeItem(at: documents.appendingPathComponent(fileName))
+        }
+        appState.downloadedPaperIDs.remove(paper.id)
+        downloadMessage = "已删除下载的 PDF。"
+    }
+
     private func saveHighlight() {
         let highlight = Highlight(
             paperID: paper.id,
@@ -378,6 +443,22 @@ func ris(for paper: Paper) -> String {
     if let abstract = paper.abstract { lines.append("AB  - \(abstract)") }
     lines.append("ER  - ")
     return lines.joined(separator: "\n")
+}
+
+// MARK: - In-app browser (SFSafariViewController, minimal wrapper)
+//
+// "打开原文" opens here by default so the reader never leaves the app;
+// "在 Safari 中打开" in the actions section is the opt-out that hands
+// the same URL to the system browser.
+
+private struct SafariView: UIViewControllerRepresentable {
+    var url: URL
+
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        SFSafariViewController(url: url)
+    }
+
+    func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context) {}
 }
 
 // MARK: - PDFKit sheet

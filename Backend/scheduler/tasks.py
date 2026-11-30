@@ -20,6 +20,18 @@ from scheduler.celery_app import celery_app
 _session_factory = None
 
 
+def _contact_email() -> str:
+    """Polite-pool contact for Crossref/OpenAlex enrichment.
+
+    SCHOLARFEED_CONTACT_EMAIL wins when set; CROSSREF_MAILTO
+    (settings.crossref_mailto) is the legacy fallback. Empty when
+    neither is set — enrichment then runs anonymously, never with an
+    invented address.
+    """
+    from api.config import settings
+    return settings.scholarfeed_contact_email or settings.crossref_mailto
+
+
 def _get_session():
     global _session_factory
     if _session_factory is not None:
@@ -80,7 +92,22 @@ def poll_tier1(user_id: int = 1) -> dict:
                     .order_by(SubscriptionSource.id).all())
             specs = [{"source_type": r.source_type.value, "source_id": r.source_id}
                      for r in rows]
-        return poll_sources(specs, db=db)
+        report = poll_sources(specs, db=db, mailto=_contact_email())
+        # Record the check time on every subscription that was polled, so
+        # Subscription.last_checked_at (GET /subscriptions/) is real.
+        if db is not None and specs:
+            sub_ids = {r.subscription_id for r in
+                       db.query(SubscriptionSource.subscription_id)
+                       .join(Subscription,
+                             SubscriptionSource.subscription_id == Subscription.id)
+                       .filter(Subscription.user_id == user_id,
+                               Subscription.enabled == True).all()}  # noqa: E712
+            now = dt.datetime.now(dt.timezone.utc)
+            (db.query(Subscription)
+             .filter(Subscription.id.in_(sub_ids))
+             .update({"last_checked_at": now}, synchronize_session=False))
+            db.commit()
+        return report
     finally:
         if db is not None:
             db.close()
@@ -102,7 +129,7 @@ def poll_tier2(queries: list[dict] | None = None) -> dict:
     except Exception:  # noqa: BLE001 - DB unavailable: poll read-only
         db = None
     try:
-        return poll_sources(queries or [], db=db)
+        return poll_sources(queries or [], db=db, mailto=_contact_email())
     finally:
         if db is not None:
             db.close()
@@ -141,10 +168,10 @@ def generate_daily_digest(user_id: int = 1) -> dict:
                     recent.append(p)
             else:
                 recent.append(p)
-        if not recent:
-            # Nothing inside the window: fall back to the latest papers so a
-            # digest still reflects what is actually in the library.
-            recent = papers
+        # Window empty: `recent` stays empty and build_digest emits an
+        # explicitly empty digest ("今日暂无新论文"). Older papers are
+        # NOT pulled in to fill it — a digest dated today listing
+        # days-old papers as today's would be a fabrication.
         scored: list[dict] = []
         for p in recent:
             score, matched = score_paper(p.title, p.abstract, keywords)
@@ -224,3 +251,42 @@ def check_source_health_task(source_type: str, source_id: str) -> dict:
     return {"source_id": r.source_id, "ok": r.ok, "status": r.status,
             "http_status": r.http_status, "items": r.items, "detail": r.detail,
             "persisted": persisted}
+
+
+@celery_app.task(name="scheduler.tasks.check_all_feed_health")
+def check_all_feed_health(user_id: int = 1) -> dict:
+    """Check every enabled SubscriptionSource the user owns, one
+    check_source_health call per source (RSS/Atom via check_feed, API
+    sources via their adapter's health_check). Each result is persisted
+    to FeedHealth, so GET /health/feeds serves it. Runs on the beat
+    schedule (every 6 h, see scheduler/celery_app.py) and on demand via
+    POST /health/feeds/check. A fresh install with no subscriptions
+    checks nothing and reports ``checked: 0``. One bad source never
+    fails the run: its error is recorded in its result entry.
+    """
+    from models import Subscription, SubscriptionSource
+    db = None
+    try:
+        db = _get_session()
+    except Exception:  # noqa: BLE001 - DB unavailable: nothing to check
+        return {"user_id": user_id, "checked": 0, "results": [],
+                "error": "database unavailable"}
+    try:
+        rows = (db.query(SubscriptionSource)
+                .join(Subscription,
+                      SubscriptionSource.subscription_id == Subscription.id)
+                .filter(Subscription.user_id == user_id,
+                        Subscription.enabled == True)  # noqa: E712
+                .order_by(SubscriptionSource.id).all())
+        specs = [(r.source_type.value, r.source_id) for r in rows]
+    finally:
+        db.close()
+    results = []
+    for source_type, source_id in specs:
+        try:
+            results.append(check_source_health_task.run(source_type, source_id))
+        except Exception as e:  # noqa: BLE001 - one bad source must not kill the run
+            results.append({"source_id": source_id, "ok": False,
+                            "status": "error", "http_status": None,
+                            "items": 0, "detail": str(e), "persisted": False})
+    return {"user_id": user_id, "checked": len(results), "results": results}

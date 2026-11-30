@@ -1,6 +1,6 @@
 # 已知限制与未验证项
 
-> 截至 2026-11-30 D 组收尾。本文件只列事实：凡写“未验证”的，都是亲自确认过没有证据的；凡写“已修”的，证据在 `ACCEPTANCE.md` 与各测试文件里。
+> 截至 2026-11-30 日常 RSS 对照审计轮。本文件只列事实：凡写“未验证”的，都是亲自确认过没有证据的；凡写“已修”的，证据在 `ACCEPTANCE.md` 与各测试文件里。
 >
 > 通用原则：ScholarFeed 是通用产品，出厂空状态，不预置任何个人订阅；个人订阅基线不在本仓库。
 >
@@ -13,10 +13,10 @@
 | # | 事项 | 需要什么 | 闭合条件 |
 |---|---|---|---|
 | 1 | iOS 编译 | Mac + Xcode 26（`cd iOS && xcodegen generate`，需先 `brew install xcodegen`） | `⌘R` 跑起来、`⌘U` 跑通 iOS 测试（4 组）。**用户已在 Mac 上编过（2026-11-30），编译无 bug**，9 处修复已合并进仓库（含 `ScholarFeed.xcodeproj`）；本轮改动后需重新编译一次 |
-| 2 | iPhone 真机验证 | 真机 + 开发者账号（免费个人账号可先跑通调试） | 真机走查 Today → Feeds → Reader 全流程，确认 (14)；**并复核本轮真机反馈修复**：空状态 → 导 OPML → 建分类/删订阅 → 点“值得精读”进 Reader → Library 四项点进详情 → 搜索保存/删除检索 |
+| 2 | iPhone 真机验证 | 真机 + 开发者账号（免费个人账号可先跑通调试） | 真机走查 Today → Feeds → Reader 全流程，确认 (14)；**并复核本轮真机反馈修复**：空状态 → 导 OPML → 建分类/删订阅 → 点“值得精读”进 Reader → Library 四项点进详情 → 搜索保存/删除检索；**再复核日常 RSS 审计轮**：加订阅 → 刷新 → 看未读 → 点文章 → 标已读 → 收藏 → 搜索 → 重启后检查（订阅/分类/已读/收藏/保存检索/折叠状态都在） |
 | 3 | `docker compose up` | 有 docker 的机器；`cp Infrastructure/.env.example Infrastructure/.env`（只填占位，不写真实 Key） | `docker compose up --build`，四服务（api / worker / postgres / redis）健康 |
 | 4 | 后端真实启动 + 建表懒加载验证 | 同 3；Postgres 就绪 | `curl localhost:8000/health` 200；`GET /feeds/` 200 且建表已由首次 DB 请求自动完成（`api/deps.py` 懒加载，只在 SQLite 上测过，Postgres 上须复核一次）；`seed_demo.py --write` 跑一次并核对入库 5 条 |
-| 5 | Celery beat 实跑 | 同 3；Redis 就绪 | beat 启动后 08:30 日报真实生成且 `Digest` 行入库；`poll_tier1` 每小时轮询有日志 |
+| 5 | Celery beat 实跑 | 同 3；Redis 就绪 | beat 启动后 08:30 日报真实生成且 `Digest` 行入库；`poll_tier1` 每小时轮询有日志；`feed-health-6h` 每 6 小时扫一遍已启用订阅源并写 `FeedHealth`（2026-11-30 后端接线轮新增，可用 `POST /health/feeds/check` 手动触发验证） |
 | 6 | 真实邮件验证 | 用户提供真实提醒邮件（逐源转发一封即可：Scholar / PubMed / Scopus / WoS / TOC / CNKI 各一封） | 10 个解析器逐个在真实邮件上跑通，格式与自造样本不一致处以真实邮件为准修正 |
 | 7 | Cloudflare 部署 + IMAP 实测 | Cloudflare 托管域名 + 转发/目标地址；邮箱 IMAP 授权 | `cloudflare_worker.js` 部署后真实邮件到达并解析入库；IMAP 拉取实测通过 |
 | 8 | APNs 推送 | Apple 开发者账号（$99/年）+ .p8 密钥 + key id + team id | `notifications/apns.py` 接入真实发送，日报就绪推送到达真机 |
@@ -85,7 +85,60 @@
 - Feeds（第二轮）：新建分类提示词删掉“例如‘脑机接口’”示例；每分类 Section 可折叠/展开（点分类行头部切换，chevron 展开朝下、折叠朝右），折叠状态用 @AppStorage Data + JSON 存 `Set<UUID>` 持久化，空分类也能折叠；订阅行改为 `NavigationLink` 进新建的 `SubscriptionDetailView`（已在 `project.pbxproj` 注册），详情页 `.task` 拉取该订阅、显示加载中/文章列表（标题/日期/摘要）、点文章经 `selectedPaper` 进 Reader、无 feedURL 显示“该订阅暂无 RSS 地址”、失败/空源显示中文原因、可刷新；`RSSClient.fetchFeed` 签名改为返回 `(papers:status:error:)`，错误原因中文区分 URL 无效/HTTP 状态码/解析失败/网络失败，调用方 `checkHealth`、`refreshToday`、详情页已同步改；OPML 导入成功与 AddFeed 添加成功后各立即触发一次 `refreshToday(force: true)`。
 - Library：收藏、离线 PDF、标签、阅读历史四项全部改为 `NavigationLink` 入口行 + 数量角标，各进详情列表，列表里的论文点进 Reader（`appState.selectedPaper` → `ContentView` 的 `.sheet(item:)`，链路已核对）；阅读历史按时间倒序，解析不到 `Paper` 的条目只显示标题与日期、不可点。
 - AddFeed：添加订阅后同时写 SwiftData（此前只改内存，重启会丢）；`FeedDetection.detect` 里对已清空的 `SampleData.keywordClusters` 的死循环已删。
-- 已知未做（范围外）：订阅更新频率 `updateFrequency` 仍只改内存——`StoredSubscription` 无此列，持久化需改数据模型做迁移；`StoredSubscription` 同样无 `websiteURL` / `unreadCount` / `lastCheckedAt` 列。
+- 已知未做（范围外）：无——原“订阅更新频率 `updateFrequency` 仍只改内存、`StoredSubscription` 无 `websiteURL` / `unreadCount` / `lastCheckedAt` 列”一项已于 2026-11-30 后端接线轮修掉（见 §4d）。
+
+## 4d. 后端基础能力缺口已修（2026-11-30 接线轮，测试见 `Backend/tests/test_wiring_gaps.py`，新增 20 个；全量 **214 passed**，原 194 + 新增 20）
+
+- 已读状态接线：`ReadingState` 表此前零引用，现已接线——`POST /papers/{id}/read`、`POST /papers/{id}/unread`（upsert，`{id}` 接受 DOI 或整数 db id，未知论文 404）、`POST /papers/read-all`（可带 `subscription_id` 只标该订阅）、`GET /papers/?read_status=all|read|unread`（无已读行即未读）、`GET /subscriptions/unread-counts`（分订阅未读数 + 含无源论文的总数）；`subscription_to_dict` 返回 `unreadCount`（由 `ReadingState` 算出）。`GET /papers/` 与 `GET /papers/{id}` 返回 `read` 布尔值。
+- 按订阅取文章：选了 `GET /papers?subscription_id=…`（未另设 `GET /feeds/{id}/items`，只有一个论文列表面）。`subscription_id` 接受整数 `db_id`、稳定 UUID 或原始 feed URL / source_id 字符串；未知订阅 404。`Paper` 新增可选列 `source_id`（字符串，订阅源 id，如 feed URL；未改主键），入库时由 `poll_sources` 按订阅源逐条打标（`RawItem.extra["source_id"]` → `normalize` → `store_paper`），`ingest_items` 也接受 `source_id` 参数。
+- `FeedItem` 死表已删：`Backend/models.py` 里的 `FeedItem` 模型整段删除，全库 grep 确认零引用（无 Python、无 SQL、无 iOS 引用），`feed_items` 表不再建表。`Documentation/architecture.md` 第 53 行的提及已由协调人同步改掉。
+- 订阅字段持久化：`Subscription` 新增 `website_url`、`update_frequency`（默认 `daily`）、`last_checked_at` 三列；`subscription_to_dict` 返回 `websiteURL`、`updateFrequency`、`lastCheckedAt`、`unreadCount`（另有 snake_case 别名）。OPML 导入把 `htmlUrl` 存进 `websiteURL`，导出写回真实值。`lastCheckedAt` 由 `poll_tier1` 轮询后更新。`updateFrequency` 存小写 slug（`hourly` / `daily` / `alternate_days` / `weekly` / `manual`），与 iOS `UpdateFrequency` 的首字母大写 raw value（`"Daily"` 等）拼写不同，iOS 侧解码映射留给 iOS 组。
+- 订阅修改接口：新增 `PATCH /subscriptions/{id}`（改名、改分类、改 `websiteURL`、改频率、启用/暂停；分类改的是该订阅全部来源行的 `category`，因 `Subscription` 本身无分类列；非法频率 400，未知订阅 404）。`POST /subscriptions/` 接受 `feedURL` 参数并同时建 `SubscriptionSource` 行（此前只建 `Subscription` 行、挂不上 feed URL），另接受 `websiteURL` / `updateFrequency`。
+- 健康检查定时：celery beat 新增 `feed-health-6h`（每 6 小时跑 `scheduler.tasks.check_all_feed_health`，逐个检查用户已启用的订阅源，结果写 `FeedHealth`），已有 `daily-digest-0830` 与 `poll-tier1-hourly` 两项未动；新增手动触发端点 `POST /health/feeds/check`（同步跑同一任务，无订阅时 `checked` 为 0）。
+- 标题相似度去重接线：`deduplication/dedup.py` 的 `title_similarity` / `is_duplicate` / `link_versions` 已接进 `ingestion/writer.py` 的 `store_paper`（DOI 精确去重之后）：改写型重复按已有行返回、不重复入库；预印本/正式版配对各存一行并双向写 `PaperVersion` 关联、绝不合并；DOI 不同的两篇即使标题相似也不合并（已有防护分支保留）。扫描池为最近入库的 500 篇，超池旧文仍由 DOI 去重兜底。
+- 日报窗口外回退已删：`generate_daily_digest` 窗口内无新文时出空日报（body 明确写“今日暂无新论文”，`paper_count` 0），不再拿库里旧文填充冒充今日日报。
+- `digests.py` 里“日报任务仍未接线”的过期 docstring 已改掉（任务自 A 组起就是接线的）；`poll_tier1` / `poll_tier2` 的 enrich `mailto` 现从环境变量 `SCHOLARFEED_CONTACT_EMAIL`（优先）或旧的 `CROSSREF_MAILTO` 取，两者都空时传空串走匿名池，不编造邮箱。`Infrastructure/.env.example` 已由协调人补上 `SCHOLARFEED_CONTACT_EMAIL` 一行。
+
+## 7. 日常 RSS 对照审计（2026-11-30，4 组并行只读审计 + 4 组并行修复）
+
+对照标准：Reeder / NetNewsWire / Feedly / Inoreader 的基础能力，只比必须有的部分，不比花哨功能。审计结论逐项核实自代码（文件:行号），不是凭印象。
+
+### 7a. 审计出的缺口，全部已修（iOS 只做静态检查，未编译；后端测试 214 passed）
+
+| 审计项 | 修了什么 |
+|---|---|
+| 订阅无法编辑 | 详情页加编辑入口：改名、改 URL、改分类；换 URL 不换 id，保存后立即重拉验证 |
+| 网站 URL 不能自动发现 feed | `FeedDiscovery`：先当 feed 拉，失败解析首页 `<link rel="alternate">`，再试 `/feed`、`/rss`、`/rss.xml`、`/atom.xml`，逐个真拉验证 |
+| 加订阅不验证、DOI/期刊/关键词建成死订阅 | 加之前先拉一次，拉不到报错不建；DOI/期刊/关键词分支不再建无 feedURL 的订阅，明确提示暂无 RSS |
+| Feeds 页无刷新入口、未分组/分类不能排序 | 工具栏加“全部刷新”+ List 下拉刷新；未分组加 `.onMove`；分类加拖动排序 + 上移/下移菜单，排序经 `Store.saveCollectionOrder` 持久化 |
+| 失败提示只在空状态可见 | Today 非空时部分源失败在列表顶部显示失败横幅（哪个源、什么原因，可关闭）；行内显示上次检查时间 |
+| 未读系统整条链路缺失 | 刷新时新增论文按订阅累加 `unreadCount`；点开标已读递减；`markAllRead()` 全部已读；`totalUnread` 总数；订阅详情页拉取也计入未读（`ingestDetailPapers`） |
+| `StoredSubscription` 缺 5 列 | 补 `unreadCount / lastCheckedAt / websiteURL / updateFrequency / lastError`，全部带默认值（轻量迁移），`updateSubscription` 写全量；后端 `Subscription` 同样补 `website_url / update_frequency / last_checked_at` |
+| 收藏/历史/下载/今日只存内存，重启即丢 | 收藏与已读走 SwiftData（`StoredPaper.isSaved/isRead`，`upsertPapers` 已启用）；阅读历史与下载索引走 UserDefaults JSON；今日论文走 `StoredPaper.cachedAt` 缓存（24 小时内），冷启动先显缓存再后台刷新；下载索引启动时与 Documents 目录核对重建 |
+| 列表行缺摘要与来源、分享缺文章本身 | `PaperRowView` 加摘要（2 行）与来源名；Reader 加分享文章的 `ShareLink`（DOI 优先，无 DOI 用 pdfUrl） |
+| 无应用内网页浏览 | 新增最小 `SafariView`（SFSafariViewController 封装），“打开原文”默认应用内打开，保留“在 Safari 中打开” |
+| 搜索语料过窄、无筛选排序 | 语料扩宽到今日+收藏+历史；加按订阅/分类筛选与排序切换（相关度/日期倒序/日期正序） |
+| 标签只有派生统计 | 自定义标签：单篇打标签/去标签、标签重命名/删除（只删标签不删论文），复用 `Paper.keywords`，无新模型字段 |
+| 图片显示缺失 | RSSClient 解析 enclosure / media:content / media:thumbnail / Atom 图片 enclosure / JSON Feed `image`，填 `Paper.imageURL`；列表 64×64、Reader 头部大图，`AsyncImage` 仅成功态渲染 |
+| Library 空状态弱 | 收藏/离线/标签/历史四处改成 `ContentUnavailableView` + 可点下一步按钮 |
+| 后端已读表空转 | `ReadingState` 接线：`POST /papers/{id}/read|unread`、`POST /papers/read-all`、`GET /papers/?read_status=`、`GET /subscriptions/unread-counts` |
+| 按订阅取文章无端点 | 选了 `GET /papers?subscription_id=…`（整数 db_id、UUID、feed URL 均可）；`Paper` 加可选列 `source_id`，入库时按订阅源打标 |
+| 订阅新建/修改 API 不完整 | `POST /subscriptions/` 接受 `feedURL` 并同时建源行；新增 `PATCH /subscriptions/{id}`（改名/改分类/改 websiteURL/改频率/启用暂停） |
+| 健康检查无定时 | beat 加 `feed-health-6h`（每 6 小时）+ 手动触发 `POST /health/feeds/check`；`SCHOLARFEED_CONTACT_EMAIL` 已补进 `Infrastructure/.env.example` |
+| 标题相似度去重未接线 | 已接进 `ingestion/writer.py` 的 `store_paper`（DOI 精确去重之后），改写型重复不入库、预印本/正式版只关联不合并 |
+| 日报拿旧文填充 | 窗口内无新文出空日报并明确写“今日暂无新论文”，不再拿旧文冒充 |
+| `FeedItem` 死表 | 已删（全库零引用）；`Documentation/architecture.md` 第 53 行的提及已同步改掉 |
+| `updateFrequency` 大小写 | 后端存小写 slug，iOS 新增 `UpdateFrequency.fromBackend(_:)` 大小写兼容映射 |
+| `Collection.isExpanded` 死字段 | 已删，折叠状态统一走 FeedsView 的 `@AppStorage("collapsedCollectionIDs")` 唯一一轨 |
+
+### 7b. 审计后仍未修（诚实列出）
+
+- iOS 与后端订阅库仍未实时同步：iOS 的增删改、暂停、分类、OPML 导入只写本地 SwiftData；后端有 `POST/PATCH/DELETE` 接口与 `fetchSubscriptions`，但 iOS 没有调用方。接通同步需先定同步方向（以哪端为准、冲突怎么合），不是本轮修掉的。
+- 字体/夜间模式无应用内控制：系统深色 + 动态字体已自动跟随，满足基础需求；应用内字号调节、夜间开关属于加分项，未加。
+- 返回后滚动位置无显式保持代码：依赖 SwiftUI 默认视图保留，未加 `scrollPosition` 显式保存。
+- 标题相似度去重扫描池上限最近 500 篇：超池的旧改写型重复可能漏网，DOI 去重仍兜底。
+- iOS 后台刷新（BGTask）未加：后台刷新只靠后端 Celery beat；iOS 端无 `BGAppRefresh`。
+- 本轮所有 iOS 改动只做静态检查（括号平衡 + 引用核对，`ScholarFeedTests.swift` 一处括号计数为检查脚本的字符串误判、该文件未改动），需用户在 Mac 上重新编译 + 真机复核；SwiftData 新增列的轻量迁移需在装有旧版数据的真机/模拟器上冷启动一次确认不丢库。
 
 ## 5. 抽测中发现的真实问题
 

@@ -11,6 +11,10 @@ import SwiftUI
 struct TodayView: View {
     @Environment(AppState.self) private var appState
     @State private var isShowingSettings = false
+    /// The partial-failure banner (non-empty state) is dismissible; a
+    /// new refresh re-arms it so a fresh failure is not hidden by an
+    /// old dismissal.
+    @State private var isFailureBannerDismissed = false
 
     private var digest: DailyDigest {
         DailyDigest(
@@ -49,6 +53,33 @@ struct TodayView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: SFSpacing.sectionGap) {
+                        // Partial failure, non-empty state: refreshToday
+                        // only leaves `lastRefreshError` set while papers
+                        // are showing when some sources failed (it is
+                        // cleared on a fully successful pull), so a set
+                        // value here means "some sources failed" — the
+                        // per-source reasons come from the refresh itself.
+                        // Previously this only ever surfaced in the empty
+                        // state; a half-failed refresh looked fully fine.
+                        if let failure = appState.lastRefreshError, !isFailureBannerDismissed {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle")
+                                    .foregroundStyle(.secondary)
+                                Text(failure)
+                                    .font(.subheadline)
+                                Spacer()
+                                Button {
+                                    isFailureBannerDismissed = true
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("关闭提示")
+                            }
+                            .padding(SFSpacing.cardPadding)
+                            .background(SFColor.tertiaryBackground, in: RoundedRectangle(cornerRadius: 12))
+                        }
                         SectionHeaderView(
                             title: "Today",
                             subtitle: todaySubtitle
@@ -82,6 +113,11 @@ struct TodayView: View {
                 }
                 .refreshable {
                     await appState.refreshToday(force: true)
+                }
+                .onChange(of: appState.lastRefreshError) { _, _ in
+                    // A fresh refresh (success clears the error, a new
+                    // failure sets a new one) re-arms the banner.
+                    isFailureBannerDismissed = false
                 }
                 }
             }

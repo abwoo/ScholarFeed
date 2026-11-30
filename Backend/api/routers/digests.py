@@ -6,8 +6,10 @@ GET /{digest_id} returns BOTH the stored body_markdown AND a structured
 (the first top_n papers' public string ids). The iOS client decodes the
 papers list; body_markdown stays for the reader view. GET /today returns
 the latest digest in the same shape (404 when no digest has been generated
-yet — the scheduler task that persists digests is still unwired, see
-Documentation/known-limitations.md).
+yet — digests are generated and persisted by the scheduler task
+generate_daily_digest, scheduler/tasks.py, daily 08:30 Asia/Shanghai beat;
+an empty library or an empty window persists an explicitly empty digest,
+never old papers passed off as today's).
 """
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session

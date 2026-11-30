@@ -8,10 +8,12 @@
 >
 > 本轮改动（2026-11-30）：A 组接线（feeds / OPML 导出 / health / search / 日报持久化）、B 组契约（订阅 UUID 映射、`/papers/{id}` 404、OPML 导入持久化到 iOS Store、启动读分享链接、抽取式摘要端点）、C 组排序与清洗（不规则复数、`trusted_source`、`effective_date` + `rank_papers`、标题清洗）、D 组收尾（OPML 导入接库、建表懒加载、`run_tests.sh`、去重 canonical 注释、文档刷新）。收尾轮（2026-11-30 晚）：适配器真实调用（Crossref/OSF 通，OpenAlex/S2 429 复现）、全量源普查（34 源）、真实多源去重（363→316）、enrich 接线、OPML 分组持久化、PDF 后端验证、deprecation 警告消除、AppIcon 与 Widget 接真实共享数据。真机反馈轮（2026-11-30）：用户在 Mac 上编译通过并装机实测后反馈假数据/不可自建/OPML 导入失败/Library 点不进，已逐项修完——出厂完全空白（示例数据全清、日报上下限删、内置轮询清）、分类与检索用户自建自删、OPML 导入根因修通、Library 四项可点进详情、AddFeed 落盘；用户 9 处 Xcode 修复原样合并，`ScholarFeed.xcodeproj` 入库。全量测试 `./run_tests.sh` **194 passed、0 warnings**（Backend 167 + EmailWorker 27）。真机反馈第二轮（2026-11-30）：用户装机后反馈新建分类提示词带示例、分类不能折叠、订阅点不进去、Today 订阅后仍空、已保存的检索保存后看不见，已逐项修完——新建分类提示词删示例、分类折叠/展开且状态持久化、订阅详情页新建并打通拉取全链路、Today 出现时自动刷新 + 后端失败回退本地 RSS + 拉空留中文原因、保存检索后清空搜索框并加说明文案；用户 4 处 Xcode 修复（`SampleData` static let、`AddFeedView` import SwiftData、`FeedsView` opmlExportContentType 加 nonisolated、`SearchView` savedSearches 改 @AppStorage Data + JSON）已原样合并在工作区，未覆盖。Swift 本轮同样只做静态检查，未编译。
 
+日常 RSS 对照审计轮（2026-11-30）：按 Reeder / NetNewsWire / Feedly / Inoreader 的基础能力逐项审计（4 组并行只读审计，见 `Documentation/known-limitations.md` §7），修完基础功能缺口：订阅可编辑（改名/改 URL/改分类，换 URL 不换 id）、网站 URL 自动发现 feed、加订阅先验证拉取、Feeds 列表加全部刷新与下拉刷新、未分组与分类可拖动排序（分类排序持久化）、未读系统整条链路（拉取累加、点开标已读、全部已读、总数）、`StoredSubscription` 补 `unreadCount / lastCheckedAt / websiteURL / updateFrequency / lastError` 五列并持久化、收藏/阅读历史/下载索引/今日论文全部持久化（重启不丢）、列表行加摘要与来源、分享文章、应用内 Safari 打开原文、搜索语料扩宽 + 按订阅/分类筛选 + 排序切换、自定义标签增删改、RSS 图片解析与显示、Library 空状态升级、后端已读 API（`POST /papers/{id}/read` 等）、按订阅取文章（`GET /papers?subscription_id=`）、`PATCH /subscriptions/{id}`、健康检查进 beat（每 6 小时）+ 手动触发端点、标题相似度去重接进 ingest、日报名不拿旧文填充、订阅详情页拉取计入未读。以上 iOS 改动只做静态检查，未编译。全量测试 `./run_tests.sh` **214 passed、0 warnings**（Backend 187 + EmailWorker 27）。
+
 ## (1) OPML 导入导出 — 部分通过
 
 - 证据：`Backend/adapters/rss/opml.py`（`parse_opml` / `export_opml`）；`POST /feeds/opml/import` 现解析**并持久化**为 `Subscription` + `SubscriptionSource`（D 组补线，`test_opml_import_persists_subscriptions`：导入 2 条后 `GET /feeds/` 列出 2 条、导出含 2 个 `xmlUrl`；二次导入 `imported: 0`、`skipped_existing: 2`）；`GET /feeds/opml/export` 导出库内真实订阅（A 组，`test_opml_export_roundtrips_db_subscriptions`）；iOS 导入调 `Store.upsertSubscriptions` 持久化（B 组，代码已读，未编译）；`seeds/seed_demo.py`（默认 dry-run，只打印 5 条公开演示源）；`test_opml.py` 通过。
-- 缺口：导入/导出只在 SQLite TestClient 上验证，未在真实 Postgres 上跑过；`seed_demo.py --write` 非 dry-run 入库未执行过。已补：分组持久化（`StoredCollection`，`GET /feeds/collections`，收尾轮），重复导入按 URL 稳定 uuid5 去重（后端 `subscription_uuid_for_url` 与 iOS 同一推导）；真机反馈轮：iOS OPML 导入失败根因修通（security-scoped 访问权 + `.opml` 内容类型，`FeedsView`）、分类可新建/重命名/删除且删除时问清订阅去向、订阅删除写 SwiftData（编辑模式 `.onDelete` + 滑动删除）、新增 `POST /feeds/collections` 与 `DELETE /feeds/collections/{uuid}`、`DELETE /subscriptions/{id}`（后端，`test_blank_delivery.py` 12 个通过）；以上 iOS 改动只做静态检查，未编译。
+- 缺口：导入/导出只在 SQLite TestClient 上验证，未在真实 Postgres 上跑过；`seed_demo.py --write` 非 dry-run 入库未执行过。已补：分组持久化（`StoredCollection`，`GET /feeds/collections`，收尾轮），重复导入按 URL 稳定 uuid5 去重（后端 `subscription_uuid_for_url` 与 iOS 同一推导）；真机反馈轮：iOS OPML 导入失败根因修通（security-scoped 访问权 + `.opml` 内容类型，`FeedsView`）、分类可新建/重命名/删除且删除时问清订阅去向、订阅删除写 SwiftData（编辑模式 `.onDelete` + 滑动删除）、新增 `POST /feeds/collections` 与 `DELETE /feeds/collections/{uuid}`、`DELETE /subscriptions/{id}`（后端，`test_blank_delivery.py` 12 个通过）；日常 RSS 审计轮：网站 URL 自动发现 feed（解析 `<link rel="alternate">` 再试 `/feed`、`/rss` 等，逐个真拉验证）、加订阅先验证再建、订阅可编辑（改名/改 URL/改分类，换 URL 不换 id）、OPML 导入保留空分类、导出保留 `sourceType` 与 `websiteURL`、订阅详情页拉取计入未读；以上 iOS 改动只做静态检查，未编译。
 
 ## (2) 识别解析 RSS/Atom/JSON Feed — 通过
 
@@ -21,7 +23,7 @@
 ## (3) 检测失效订阅源及解析异常 — 部分通过
 
 - 证据：`adapters/rss/health.py`（HTTP 状态、重定向、XML 形态、解析成功率、空/过期判定）；`GET /health/feeds` 现返回持久化的 `FeedHealth` 行（A 组，`test_feed_health_returns_persisted_rows`；`check_feed_health` 任务持久化有 `test_check_feed_health_task_persists_row`）；`test_feed_health.py` 通过；2026-11-30 全量普查 **34 个可实测源：ok 19、empty 6、rate_limited 5、error 4**（见 `Documentation/source-census.md`；arXiv RSS 6 分类全 empty，第四轮连续复现，应走 API；bioRxiv RSS 429、Europe PMC REST 两次 30 秒超时，需换出口复测）。
-- 缺口：健康检查定时任务未在 beat 下真实跑过；普查中 429/超时的源需换出口网络复测。
+- 缺口：普查中 429/超时的源需换出口网络复测。已补（日常 RSS 审计轮）：健康检查已进 Celery beat（每 6 小时 `feed-health-6h`）并新增手动触发端点 `POST /health/feeds/check`；但 beat 本身仍未真实跑过。Feeds 列表页新增全部刷新按钮与下拉刷新；Today 非空时部分源失败会在列表顶部显示失败横幅（哪个源、什么原因）；行内显示上次检查时间。
 
 ## (4) 订阅真实 Google Scholar Alert — 未通过
 
@@ -51,26 +53,26 @@
 ## (9) 跨来源去重与版本关联 — 部分通过
 
 - 证据：后端为 canonical：`deduplication/dedup.py`（DOI/PMID/arXiv 精确 + 标题相似度 rapidfuzz，C 组修掉误合并——不同 DOI 永不合并，`test_differing_dois_never_merge`）+ `ingestion/dedup_preprocess.py`（批次内精确去重，`clean_doi` / `clean_arxiv_id` 唯一定义处）；`test_doi_dedup.py`、`test_title_similarity.py` 通过；`PaperVersion` 关联预印本/正式版（不合并、不删除）；iOS `Core/Deduplication.swift` 只做本地轻量精确键去重，注释已写明后端为 canonical、不得自立相似度规则（D 组）；排序侧 C 组补了 `effective_date` + `rank_papers`（无日期论文不再被降级，`test_undated_paper_is_not_demoted`）。
-- 缺口：标题相似度去重与版本关联在真实池里 0 触发（池里无改写型重复、无预印本/正式版配对），正确性目前只由合成测试覆盖，待后续有这类数据的池子再验；`paper_ids` 的版本关联未端到端验证。真实多源去重已跑：三轮池 363 条 → 316 条，去除 47（重复率 12.9%，跨轮 20 条），见 `Documentation/validation-dedup-real.md`；顺带修了预印本（仅 arXiv ID）与正式版（仅 DOI）被误合并的问题，现走 `link_versions` 只关联、不合并。
+- 缺口：标题相似度去重与版本关联在真实池里 0 触发（池里无改写型重复、无预印本/正式版配对），正确性目前只由合成测试覆盖，待后续有这类数据的池子再验；`paper_ids` 的版本关联未端到端验证。真实多源去重已跑：三轮池 363 条 → 316 条，去除 47（重复率 12.9%，跨轮 20 条），见 `Documentation/validation-dedup-real.md`；顺带修了预印本（仅 arXiv ID）与正式版（仅 DOI）被误合并的问题，现走 `link_versions` 只关联、不合并。已补（日常 RSS 审计轮）：标题相似度去重已接进 ingest（`writer.py` 的 `store_paper` 在 DOI 精确去重之后跑 `is_duplicate`，改写型重复不入库、预印本/正式版只关联不合并，`test_wiring_gaps.py` 覆盖）。
 
 ## (10) 查看/收藏/搜索/阅读论文 — 部分通过
 
 - 证据：iOS 七个功能区（Today / Feeds / Library / Reader / Search / AddFeed / Settings）代码完整；`Paper` 模型、收藏（Bookmark）、阅读状态（ReadingState）、本地搜索（`SearchEngine.swift`）均已实现；后端 `GET /search` 已接库（A 组，`test_search_hits_title_word_only`；`mode=semantic` 明确报不可用、不编结果）；`GET /subscriptions/` 返回 iOS 形状（B 组：UUID id + `feedURL`，`test_subscriptions_ios_shape`）；`GET /papers/{id}` 查不到返回 HTTP 404（B 组，`test_get_missing_paper_returns_404`）；抽取式摘要端点 `GET /papers/{id}/summary` 已通（B 组，只复用摘要原句、不调 LLM，`test_summary_*` 4 个通过），Reader 已接该端点；分享扩展链接启动时由主 App 读取（B 组，`consumePendingSharedURL`，代码已读）。真机反馈轮（2026-11-30）：出厂完全空白（`SampleData` 全清、`AppState` 三数组初始为空、日报上下限删、`refreshToday()` 只拉真实订阅）；Search 预设“常用检索”已删，改成用户自建/自删的已保存检索（`@AppStorage("savedSearches")` 存 JSON 编码的 Data，字符串数组存不住，见第二轮）；第二轮补了保存后清空搜索框（列表立即可见）与一句说明文案；Library 收藏/离线 PDF/标签/阅读历史四项均可点进详情列表再点进 Reader；“值得精读”点进 Reader 的链路已核对（`selectedPaper` → `ContentView` 的 `.sheet(item:)`，无清空、无 sheet 冲突）；AddFeed 添加订阅现写 SwiftData；以上均只做静态检查。
-- 缺口：iOS **用户已在 Mac 上编译通过（2026-11-30，编译无 bug），但真机全功能走查未完成**；前后端联调只到 TestClient 级，未在真机/模拟器上跑通。收尾轮补了 AppIcon（`Assets.xcassets`，深墨蓝底 + 白色书签，18 张全尺寸）与 Widget 接 App Group 真实共享日报（无数据显“暂无今日日报”），启动时从 SwiftData 恢复已存订阅；均只做静态检查，未在本机编译。
+- 缺口：iOS **用户已在 Mac 上编译通过（2026-11-30，编译无 bug），但真机全功能走查未完成**；前后端联调只到 TestClient 级，未在真机/模拟器上跑通。收尾轮补了 AppIcon（`Assets.xcassets`，深墨蓝底 + 白色书签，18 张全尺寸）与 Widget 接 App Group 真实共享日报（无数据显“暂无今日日报”），启动时从 SwiftData 恢复已存订阅；均只做静态检查，未在本机编译。已补（日常 RSS 审计轮）：未读系统整条链路（刷新时新增论文累加未读、点开标已读、全部已读、总数）、收藏/阅读历史/下载索引/今日论文全部持久化（重启不丢）、列表行加摘要与来源、分享文章本身、应用内 Safari 打开原文、搜索语料扩宽到今日+收藏+历史并加按订阅/分类筛选与排序切换、自定义标签增删改、RSS 图片解析与显示、Library 四处空状态升级为可点下一步的 `ContentUnavailableView`；以上 iOS 改动只做静态检查，未编译。
 
 ## (11) PDF 管理与离线阅读 — 部分通过
 
 - 证据：后端 `PDFAsset` 模型（仅开放获取来源）；iOS Reader 有 PDF 入口与 BibTeX 导出代码；本地 RSS 模式可离线读已缓存内容。收尾轮后端部分已验：arXiv 公开 PDF 2 篇（1706.03762，15 页；2005.14165，75 页）下载/缓存/元数据提取通过，见 `Documentation/validation-pdf-backend.md`，`ingestion/pdf_assets.py`（50 MiB 上限、非 PDF 拒绝落盘、缓存命中不发网络）。
-- 缺口：未在真机验证；PDF 下载/缓存/离线阅读全流程未端到端跑过。
+- 缺口：未在真机验证；PDF 下载/缓存/离线阅读全流程未端到端跑过。已补（日常 RSS 审计轮）：离线 PDF 列表不再依赖内存索引，启动时扫描 Documents 目录重建；离线列表与 Reader 里均可删除已下载文件。
 
 ## (12) 后端持续更新并接收 iOS 推送 — 未通过
 
-- 证据（已变好的半边）：`generate_daily_digest` 已接 DB 取数并持久化 `Digest` 行（A 组，`test_generate_daily_digest_persists_digest`：3 篇入库、同日二次运行不重复；空库也持久化）；Celery beat 已配置（日报 08:30、`poll_tier1` 每小时）。
+- 证据（已变好的半边）：`generate_daily_digest` 已接 DB 取数并持久化 `Digest` 行（A 组，`test_generate_daily_digest_persists_digest`：3 篇入库、同日二次运行不重复；空库也持久化）；Celery beat 已配置（日报 08:30、`poll_tier1` 每小时）；日常 RSS 审计轮补了健康检查 beat 项（每 6 小时）与手动触发端点，并改掉日报拿旧文填充的行为（窗口内无新文就出明确写“今日暂无新论文”的空日报）。
 - 原因（仍未通过）：**持续更新从未真实跑过**（`docker compose up` 未跑、beat 未启动）；**推送完全未实现**（`notifications/apns.py` 为占位，调用即抛 `APNsNotConfigured`，无 APNs 凭证）。
 
 ## (13) 所有订阅适配器具备真实样本与自动化测试 — 部分通过
 
-- 证据：Backend pytest **167/167 通过**、EmailWorker pytest **27/27 通过**，合计 **194 passed、0 warnings**（`./run_tests.sh`）；API 路由已有测试（A 组接线回归、含 OPML 导入；B 组契约回归 7 个；C 组排序回归；D 组建表回归 2 个）；收尾轮新增 45 个测试：适配器真实调用回归 13 个（录制 fixture，不打真实网络）、真实多源去重 9 个、enrich/写库/分组 16 个、PDF 7 个；真机反馈轮新增 12 个（`test_blank_delivery.py`：通用 OPML 解析导入与二次导入不变、空状态端点、分组自建/删除、订阅删除、空库日报、无预设定时轮询）；真机反馈第二轮新增 4 个（`test_subscription_detail_flow.py`：通用 OPML 解析后订阅带 feedURL 与二次导入不变、mock RSS 拉取有文章、Today 拉空返回失败原因而非静默空）；EmailWorker 有 11 封自造样本；RSS 解析、OPML、去重、Crossref 退避均有测试；Starlette deprecation 警告已消除（`httpx2` 依赖升级，非屏蔽）。
+- 证据：Backend pytest **187/187 通过**、EmailWorker pytest **27/27 通过**，合计 **214 passed、0 warnings**（`./run_tests.sh`）；API 路由已有测试（A 组接线回归、含 OPML 导入；B 组契约回归 7 个；C 组排序回归；D 组建表回归 2 个）；收尾轮新增 45 个测试：适配器真实调用回归 13 个（录制 fixture，不打真实网络）、真实多源去重 9 个、enrich/写库/分组 16 个、PDF 7 个；真机反馈轮新增 12 个（`test_blank_delivery.py`：通用 OPML 解析导入与二次导入不变、空状态端点、分组自建/删除、订阅删除、空库日报、无预设定时轮询）；真机反馈第二轮新增 4 个（`test_subscription_detail_flow.py`：通用 OPML 解析后订阅带 feedURL 与二次导入不变、mock RSS 拉取有文章、Today 拉空返回失败原因而非静默空）；日常 RSS 审计轮新增 20 个（`test_wiring_gaps.py`：已读标记/全部已读/未读数、按订阅取文章、`PATCH` 订阅、健康检查触发、标题相似度去重、空日报不含旧文）；EmailWorker 有 11 封自造样本；RSS 解析、OPML、去重、Crossref 退避均有测试；Starlette deprecation 警告已消除（`httpx2` 依赖升级，非屏蔽）。
 - 缺口：“真实样本”只部分成立——Crossref/OSF 有录制真实响应 fixture，其余仍为自造样本；OpenAlex / Semantic Scholar 成功路径无真实样本；iOS XCTest 未编译、未跑过。
 
 ## (14) 所有核心功能在 iPhone 真机验证通过 — 未通过
@@ -85,4 +87,4 @@
 | 部分通过 | (1)(3)(5)(7)(8)(9)(10)(11)(13) |
 | 未通过 | (4)(6)(12)(14) |
 
-**一句话结论**：A/B/C/D 收尾轮把云端能做的都做完了——feeds、OPML 导入导出与分组持久化、health、search、日报持久化、订阅 UUID 契约、404、摘要端点、enrich 接线、PDF 后端、去重与排序机制、适配器真实调用、34 源普查、真实多源去重；真机反馈轮又把用户装机后指出的问题逐项修完——出厂完全空白、分类与检索用户自建自删、OPML 导入根因修通、Library 四项可点进详情、AddFeed 落盘；真机反馈第二轮又修完新建分类提示词、分类折叠、订阅详情页、Today 自动刷新与失败原因、已保存检索可见性，194 个测试 0 警告全过；剩下的全部是必须在真实环境或由用户提供东西才能做的事（本轮改动后重新编译、真机复核、docker + Postgres、beat 实跑、APNs、真实邮件、Cloudflare、OpenAlex/S2 的 mailto/Key、Scopus/WoS/CNKI），一项都没法在云端代替。下一步不是再写代码，是请用户在 Mac 上重新编译、装机、按 `Documentation/known-limitations.md` §1-2 的复核清单走一遍，清单见 §1 与 §2（4–6 行）。
+**一句话结论**：A/B/C/D 收尾轮把云端能做的都做完了——feeds、OPML 导入导出与分组持久化、health、search、日报持久化、订阅 UUID 契约、404、摘要端点、enrich 接线、PDF 后端、去重与排序机制、适配器真实调用、34 源普查、真实多源去重；真机反馈轮又把用户装机后指出的问题逐项修完——出厂完全空白、分类与检索用户自建自删、OPML 导入根因修通、Library 四项可点进详情、AddFeed 落盘；真机反馈第二轮又修完新建分类提示词、分类折叠、订阅详情页、Today 自动刷新与失败原因、已保存检索可见性；日常 RSS 对照审计轮又按 Reeder / NetNewsWire / Feedly / Inoreader 的基础能力逐项补齐——订阅编辑、feed 自动发现、加订阅验证、未读系统、五列持久化、收藏/历史/下载/今日缓存、分享与应用内浏览、搜索筛选排序、标签增删改、图片显示、后端已读与 PATCH 接口，214 个测试 0 警告全过；iOS 改动只做静态检查，未编译。剩下的全部是必须在真实环境或由用户提供东西才能做的事（本轮改动后重新编译、真机复核、docker + Postgres、beat 实跑、APNs、真实邮件、Cloudflare、OpenAlex/S2 的 mailto/Key、Scopus/WoS/CNKI），一项都没法在云端代替。下一步不是再写代码，是请用户在 Mac 上重新编译、装机、按 `Documentation/known-limitations.md` §1-2 的复核清单走一遍，清单见 §1 与 §2（4–6 行）。

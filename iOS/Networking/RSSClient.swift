@@ -126,6 +126,7 @@ final class FeedParser: NSObject, XMLParserDelegate, @unchecked Sendable {
                 var summary: String?
                 var url: String?
                 var external_url: String?
+                var image: String?
                 var date_published: String?
                 var authors: [JSONAuthor]?
                 struct JSONAuthor: Decodable { var name: String? }
@@ -152,9 +153,29 @@ final class FeedParser: NSObject, XMLParserDelegate, @unchecked Sendable {
                 sourceType: sourceType,
                 openAccess: false,
                 pdfUrl: item.url.flatMap(URL.init(string:)),
+                imageURL: item.image.flatMap(Self.imageURL(from:)),
                 versions: []
             )
         }
+    }
+
+    /// Accepts only http(s) image URLs: a feed that hands back a relative
+    /// path, a data: URI or a non-image URL must not become a Paper image.
+    static func imageURL(from string: String) -> URL? {
+        guard let url = URL(string: string),
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
+        return url
+    }
+
+    /// True when the URL looks like an image: an explicit image MIME type,
+    /// a medium="image" marker, or a known image extension. Used so an
+    /// <enclosure> carrying a PDF or audio file is never mistaken for a
+    /// cover image.
+    static func looksLikeImage(urlString: String, mimeType: String?, medium: String?) -> Bool {
+        if let mimeType, mimeType.lowercased().hasPrefix("image/") { return true }
+        if medium?.lowercased() == "image" { return true }
+        let path = urlString.lowercased().components(separatedBy: "?").first?.components(separatedBy: "#").first ?? urlString.lowercased()
+        return ["jpg", "jpeg", "png", "gif", "webp", "avif"].contains { path.hasSuffix(".\($0)") }
     }
 
     // MARK: XMLParserDelegate (RSS <item> and Atom <entry>)
@@ -169,8 +190,44 @@ final class FeedParser: NSObject, XMLParserDelegate, @unchecked Sendable {
         }
         currentElement = elementName
         currentText = ""
+        // An Atom image enclosure must not become the article link: only a
+        // non-image <link> is the article/PDF URL (a PDF enclosure keeps
+        // the old behaviour of landing in currentItem["link"]).
         if elementName == "link", inItem, let href = attributeDict["href"], !href.isEmpty {
-            currentItem["link"] = href
+            let isImageEnclosure = attributeDict["rel"] == "enclosure"
+                && Self.looksLikeImage(urlString: href, mimeType: attributeDict["type"], medium: nil)
+            if !isImageEnclosure {
+                currentItem["link"] = href
+            }
+        }
+        // Item image, RSS only (no image host is ever contacted beyond the
+        // address the feed itself publishes): <enclosure type="image/…">,
+        // <media:content medium="image"> and <media:thumbnail>. Kept in
+        // three separate slots so makePaper can prefer media:content over
+        // enclosure over thumbnail regardless of element order in the feed.
+        // Atom image enclosures arrive as <link rel="enclosure"
+        // type="image/…" href="…"/>; the plain article link above is
+        // untouched by that branch.
+        // NOTE: XMLParser runs with namespace processing OFF (the
+        // default), so elementName carries the prefix ("media:content",
+        // "dc:creator") and qName is nil. Both spellings are checked so
+        // the branch also survives namespace processing being turned on.
+        if inItem {
+            if elementName == "enclosure", let url = attributeDict["url"],
+               Self.looksLikeImage(urlString: url, mimeType: attributeDict["type"], medium: nil) {
+                currentItem["imageEnclosure"] = url
+            } else if qName == "media:content" || elementName == "media:content",
+                      let url = attributeDict["url"],
+                      Self.looksLikeImage(urlString: url, mimeType: attributeDict["type"], medium: attributeDict["medium"]) {
+                currentItem["imageMediaContent"] = url
+            } else if qName == "media:thumbnail" || elementName == "media:thumbnail",
+                      let url = attributeDict["url"] {
+                currentItem["imageThumbnail"] = url
+            } else if elementName == "link", attributeDict["rel"] == "enclosure",
+                      let href = attributeDict["href"],
+                      Self.looksLikeImage(urlString: href, mimeType: attributeDict["type"], medium: nil) {
+                currentItem["imageEnclosure"] = href
+            }
         }
     }
 
@@ -210,6 +267,13 @@ final class FeedParser: NSObject, XMLParserDelegate, @unchecked Sendable {
         formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
         let date = item["date"].flatMap(formatter.date(from:)) ?? item["date"].flatMap(ISO8601DateFormatter().date(from:))
         let authors: [Author] = item["author"].map { [Author(givenName: nil, familyName: $0, affiliation: nil, orcid: nil)] } ?? []
+        // Cover image priority: media:content > image enclosure > thumbnail.
+        // Paper.imageURL is the optional field the persistence group adds
+        // to Models.swift (and StoredPaper); nothing here invents an image
+        // — nil when the feed published none.
+        let imageURL = item["imageMediaContent"].flatMap(Self.imageURL(from:))
+            ?? item["imageEnclosure"].flatMap(Self.imageURL(from:))
+            ?? item["imageThumbnail"].flatMap(Self.imageURL(from:))
         return Paper(
             id: item["guid"] ?? "rss-\(Deduplication.normalisedTitle(title))",
             title: title,
@@ -223,6 +287,7 @@ final class FeedParser: NSObject, XMLParserDelegate, @unchecked Sendable {
             sourceType: sourceType,
             openAccess: false,
             pdfUrl: item["link"].flatMap(URL.init(string:)),
+            imageURL: imageURL,
             versions: []
         )
     }

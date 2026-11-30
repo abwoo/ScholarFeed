@@ -28,10 +28,13 @@ struct ContentView: View {
         }
         .tint(.primary)
         .onAppear {
-            // Restore the persisted library (OPML import) on launch, so
-            // imported groups and subscriptions survive restarts. No-op
-            // when nothing was ever imported.
-            appState.restorePersistedLibrary(in: modelContext)
+            // Full launch restore (2026-11-30): persisted library, saved
+            // papers, reading history, download index and the cached
+            // Today list — so nothing imported, saved or read vanishes
+            // on restart. No-op when nothing was ever persisted; first
+            // launch stays empty. Also binds the ModelContext, so later
+            // saves/reads from AppState reach SwiftData.
+            appState.restorePersistedState(in: modelContext)
         }
         .sheet(isPresented: Binding(
             get: { appState.isShowingAddFeed },

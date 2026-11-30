@@ -120,6 +120,7 @@ struct FeedsView: View {
                                 }
                             }
                         }
+                        .onMove(perform: moveCollections)
                         let ungrouped = filteredSubscriptions.filter { $0.collectionID == nil }
                         if !ungrouped.isEmpty {
                             Section("未分组") {
@@ -128,11 +129,17 @@ struct FeedsView: View {
                                         deleteSubscription(subscription)
                                     }
                                 }
+                                .onMove { source, destination in
+                                    move(subscriptionIDs: ungrouped.map(\.id), source: source, destination: destination)
+                                }
                                 .onDelete { offsets in
                                     deleteSubscriptions(at: offsets, in: ungrouped)
                                 }
                             }
                         }
+                    }
+                    .refreshable {
+                        await appState.refreshToday(force: true)
                     }
                 }
             }
@@ -158,6 +165,12 @@ struct FeedsView: View {
                             .labelStyle(.titleAndIcon)
                     }
                     .disabled(isCheckingHealth)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { Task { await appState.refreshToday(force: true) } } label: {
+                        Label(appState.isRefreshing ? "刷新中…" : "全部刷新", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(appState.isRefreshing)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     EditButton()
@@ -223,6 +236,10 @@ struct FeedsView: View {
             .buttonStyle(.plain)
             Spacer()
             Menu {
+                Button("上移") { moveCollection(collection, by: -1) }
+                    .disabled(isFirstCollection(collection))
+                Button("下移") { moveCollection(collection, by: 1) }
+                    .disabled(isLastCollection(collection))
                 Button("重命名") { beginRename(collection) }
                 Button("删除分类…", role: .destructive) { collectionToDelete = collection }
             } label: {
@@ -232,6 +249,10 @@ struct FeedsView: View {
             .buttonStyle(.plain)
         }
         .contextMenu {
+            Button("上移") { moveCollection(collection, by: -1) }
+                .disabled(isFirstCollection(collection))
+            Button("下移") { moveCollection(collection, by: 1) }
+                .disabled(isLastCollection(collection))
             Button("重命名") { beginRename(collection) }
             Button("删除分类…", role: .destructive) { collectionToDelete = collection }
         }
@@ -245,6 +266,47 @@ struct FeedsView: View {
             collapsed.insert(collection.id)
         }
         collapsedCollectionIDs = collapsed
+    }
+
+    // MARK: - Collections: drag / menu reorder
+
+    /// Drag-reorders the collection sections in edit mode (the `.onMove`
+    /// on the collections `ForEach`). Writes the new order back into
+    /// `sortOrder` and persists it via `Store.saveCollectionOrder`.
+    private func moveCollections(source: IndexSet, destination: Int) {
+        var ordered = sortedCollections
+        ordered.move(fromOffsets: source, toOffset: destination)
+        writeCollectionOrder(ordered)
+    }
+
+    /// Stepwise move from the section header menu — the reliable path if
+    /// the List does not honour section dragging on a given iOS version
+    /// (sections are not rows; `.onMove` on a section `ForEach` is
+    /// best-effort and needs a device check).
+    private func moveCollection(_ collection: Collection, by offset: Int) {
+        var ordered = sortedCollections
+        guard let from = ordered.firstIndex(where: { $0.id == collection.id }) else { return }
+        let to = from + offset
+        guard ordered.indices.contains(to) else { return }
+        ordered.swapAt(from, to)
+        writeCollectionOrder(ordered)
+    }
+
+    private func writeCollectionOrder(_ ordered: [Collection]) {
+        for (index, collection) in ordered.enumerated() {
+            if let i = appState.collections.firstIndex(where: { $0.id == collection.id }) {
+                appState.collections[i].sortOrder = index
+            }
+        }
+        Store.saveCollectionOrder(appState.collections, in: modelContext)
+    }
+
+    private func isFirstCollection(_ collection: Collection) -> Bool {
+        sortedCollections.first?.id == collection.id
+    }
+
+    private func isLastCollection(_ collection: Collection) -> Bool {
+        sortedCollections.last?.id == collection.id
     }
 
     // MARK: - Collections: create / rename / delete
@@ -385,8 +447,8 @@ struct FeedsView: View {
         }
 
         do {
-            let feeds = try OPMLParser.parse(data)
-            let (collections, subscriptions) = OPMLParser.subscriptions(from: feeds)
+            let document = try OPMLParser.parseDocument(data)
+            let (collections, subscriptions) = OPMLParser.subscriptions(from: document.feeds, categories: document.categories)
             // Merge, don't replace: re-importing the same file must be
             // a no-op (stable ids dedup on both sides), and importing
             // a second file must keep the first file's groups.
@@ -409,7 +471,7 @@ struct FeedsView: View {
         } catch let error as OPMLParser.OPMLError {
             switch error {
             case .noFeedsFound:
-                showNotice(title: "导入结果", message: "这个文件里没有找到任何订阅（0 条）。请确认它是一个包含订阅源的 OPML 文件，而不是空的或只有分类的 OPML。")
+                showNotice(title: "导入结果", message: "这个文件里没有找到任何订阅或分组（0 条）。请确认它是一个包含订阅源或分类的 OPML 文件。")
             case .invalidXML(let detail):
                 showNotice(title: "导入结果", message: "XML 解析失败，这个文件不是有效的 OPML：\(detail)")
             }
@@ -459,6 +521,50 @@ struct FeedsView: View {
 
 // MARK: - Row
 
+// MARK: - Row favicon (no model change)
+//
+// The favicon is derived, not stored: `https://<host>/favicon.ico`
+// from the feed URL's host (falling back to the website URL's host),
+// loaded with AsyncImage. A missing favicon (404, offline host, no
+// host at all) falls back to the default icon — never a crash, never
+// a blank hole. No new field on Subscription (Models.swift belongs
+// to another group).
+private struct FeedFaviconView: View {
+    var subscription: Subscription
+
+    private var faviconURL: URL? {
+        guard let host = subscription.feedURL?.host ?? subscription.websiteURL?.host,
+              !host.isEmpty else { return nil }
+        return URL(string: "https://\(host)/favicon.ico")
+    }
+
+    private var defaultIcon: some View {
+        Image(systemName: "rss")
+            .foregroundStyle(.secondary)
+            .frame(width: 28, height: 28)
+    }
+
+    var body: some View {
+        if let faviconURL {
+            AsyncImage(url: faviconURL) { phase in
+                switch phase {
+                case .success(let image):
+                    image
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 28, height: 28)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                default:
+                    defaultIcon
+                }
+            }
+            .frame(width: 28, height: 28)
+        } else {
+            defaultIcon
+        }
+    }
+}
+
 private struct SubscriptionRow: View {
     @Environment(AppState.self) private var appState
     @Environment(\.modelContext) private var modelContext
@@ -470,6 +576,7 @@ private struct SubscriptionRow: View {
             SubscriptionDetailView(subscription: subscription)
         } label: {
             HStack(spacing: 10) {
+                FeedFaviconView(subscription: subscription)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(subscription.title)
                         .font(.headline)
@@ -484,9 +591,22 @@ private struct SubscriptionRow: View {
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    // No feed URL is shown explicitly, never silently
+                    // skipped: a tracker-only subscription (DOI /
+                    // keyword, no RSS address) must read as such.
+                    if subscription.feedURL == nil {
+                        Text("无 RSS 地址")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     Text(subscription.updateFrequency.displayName)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if let lastCheckedAt = subscription.lastCheckedAt {
+                        Text("上次检查：\(lastCheckedAt.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
             }

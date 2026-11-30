@@ -2,7 +2,7 @@
 
 Covers: User, Subscription, SubscriptionSource, StoredCollection, Collection,
 Paper, PaperVersion, PaperAuthor, Journal, PaperIdentifier, PaperSource,
-Citation, FeedItem, EmailMessage, IngestionEvent, SyncState, FeedHealth,
+Citation, EmailMessage, IngestionEvent, SyncState, FeedHealth,
 ReadingState, Bookmark, Annotation, PDFAsset, ResearchInterest, FilterRule,
 NotificationRule, Digest.
 """
@@ -88,6 +88,14 @@ class Paper(Base, TimestampMixin):
     status: Mapped[PaperStatus] = mapped_column(Enum(PaperStatus), default=PaperStatus.UNKNOWN)
     url: Mapped[str | None] = mapped_column(String(1000))
     pdf_url: Mapped[str | None] = mapped_column(String(1000))
+    # Discovery source that found this paper: the SubscriptionSource.source_id
+    # string (feed URL, journal ISSN/name, query key) — NOT a foreign key.
+    # The poll path only ever knows the string id (poll_sources gets specs
+    # of {source_type, source_id} with no user context), so a string column
+    # is what can actually be filled at ingest time. GET
+    # /papers?subscription_id=... resolves a subscription to its source
+    # strings and filters on this column.
+    source_id: Mapped[str | None] = mapped_column(String(500))
     keywords: Mapped[list | None] = mapped_column(JSON)  # matched keyword hits
     relevance_score: Mapped[float | None] = mapped_column(Float)
     enriched_from: Mapped[str | None] = mapped_column(String(32))  # crossref | openalex | None: which source filled missing fields at ingest (see enrichment/enrich.py); None means never enriched
@@ -163,6 +171,11 @@ class Subscription(Base, TimestampMixin):
     name: Mapped[str] = mapped_column(String(300), nullable=False)
     kind: Mapped[str] = mapped_column(String(32), default="feed")  # feed | journal | keyword | author
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Persisted subscription fields (2026-11-30 wiring gaps): previously
+    # these only lived in the iOS client's in-memory StoredSubscription.
+    website_url: Mapped[str | None] = mapped_column(String(1000))  # OPML htmlUrl
+    update_frequency: Mapped[str] = mapped_column(String(32), default="daily")
+    last_checked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
     user: Mapped["User"] = relationship(back_populates="subscriptions")
     sources: Mapped[list["SubscriptionSource"]] = relationship(back_populates="subscription", cascade="all, delete-orphan")
 
@@ -206,18 +219,6 @@ class StoredCollection(Base, TimestampMixin):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
     __table_args__ = (UniqueConstraint("user_id", "name"),)
-
-
-class FeedItem(Base, TimestampMixin):
-    """One item as it appeared in a feed, before/after normalisation to Paper."""
-    __tablename__ = "feed_items"
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    subscription_source_id: Mapped[int | None] = mapped_column(ForeignKey("subscription_sources.id"))
-    paper_id: Mapped[int | None] = mapped_column(ForeignKey("papers.id"))
-    title: Mapped[str] = mapped_column(Text, nullable=False)
-    url: Mapped[str | None] = mapped_column(String(1000))
-    raw: Mapped[dict | None] = mapped_column(JSON)
-    fetched_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class EmailMessage(Base, TimestampMixin):

@@ -22,7 +22,20 @@ struct Paper: Identifiable, Codable, Hashable, Sendable {
     var sourceType: SourceType
     var openAccess: Bool
     var pdfUrl: URL?
+    /// Optional cover image (RSS media:content / enclosure / thumbnail,
+    /// filled by RSSClient; nil when the feed published none). Local-only
+    /// display field: it is NOT part of the backend Paper contract, so it
+    /// is excluded from CodingKeys below and never breaks backend decoding.
+    var imageURL: URL? = nil
     var versions: [PaperVersion]
+
+    /// Backend contract keys only — see the header comment. `imageURL`
+    /// is deliberately absent: the backend never sends it, and a missing
+    /// key must decode to nil rather than fail the whole paper.
+    enum CodingKeys: String, CodingKey {
+        case id, title, authors, doi, pmid, arxivId, journal, publishedAt
+        case abstract, keywords, source, sourceType, openAccess, pdfUrl, versions
+    }
 
     /// Short author string, e.g. "Zhang et al." — never invented; empty when unknown.
     var authorSummary: String {
@@ -165,21 +178,38 @@ enum UpdateFrequency: String, Codable, CaseIterable, Sendable {
     case manual = "Manual"
 
     var displayName: String { rawValue }
+
+    /// Backend stores lowercase slugs ("daily", "alternate_days"); the iOS
+    /// raw values are display strings ("Daily", "Alternate days"). Map
+    /// either form so a backend value never falls back silently.
+    static func fromBackend(_ value: String?) -> UpdateFrequency {
+        switch value?.lowercased().replacingOccurrences(of: "_", with: " ") {
+        case "hourly": return .hourly
+        case "alternate days": return .alternateDays
+        case "weekly": return .weekly
+        case "manual": return .manual
+        default: return .daily
+        }
+    }
 }
 
 /// A user grouping of subscriptions. Created by the user or imported
 /// from their own OPML file; the app ships with no collections.
+///
+/// Collapse state is NOT stored here: FeedsView keeps it in
+/// @AppStorage("collapsedCollectionIDs") (a JSON-encoded Set<UUID>), which
+/// is the single track. An earlier `isExpanded` field on this struct was
+/// never read or written anywhere and has been removed, so there is no
+/// second source of truth to drift out of sync.
 struct Collection: Identifiable, Codable, Hashable, Sendable {
     var id: UUID
     var name: String            // e.g. "01 Core top journals"
     var sortOrder: Int
-    var isExpanded: Bool = true
 
-    init(id: UUID = UUID(), name: String, sortOrder: Int, isExpanded: Bool = true) {
+    init(id: UUID = UUID(), name: String, sortOrder: Int) {
         self.id = id
         self.name = name
         self.sortOrder = sortOrder
-        self.isExpanded = isExpanded
     }
 }
 
