@@ -145,7 +145,9 @@ struct AISettingsView: View {
 
     /// 重读设备端可用性（打开设置页时一次，从系统设置回来时再读一次）。
     private func refreshOnDeviceStatus() async {
-        onDeviceStatus = await OnDeviceAvailability.current()
+        // `OnDeviceAvailability.current()` 是同步的 @MainActor 方法，调用方
+        // 也在主线程隔离里，不需要 `await`（Xcode 报“await 后无异步操作”）。
+        onDeviceStatus = OnDeviceAvailability.current()
     }
 
     /// “重新检查”按钮：先回到“正在检查…”再当场重读 availability，

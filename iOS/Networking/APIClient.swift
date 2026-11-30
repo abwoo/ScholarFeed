@@ -378,7 +378,7 @@ actor APIClient {
     /// so the backend's `fromisoformat` parse accepts them.
     private func post<T: Decodable, B: Encodable>(path: String, body: B) async throws -> T {
         guard let baseURL else { throw APIError.notConfigured }
-        var components = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)
+        let components = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)
         guard let url = components?.url else { throw APIError.invalidResponse }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"

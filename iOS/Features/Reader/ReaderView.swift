@@ -539,10 +539,14 @@ struct ReaderView: View {
             // 60 秒超时（与摘要/全文/问答同款）：设备端调用此前
             // 没有任何超时，模型卡住时整页一直转。超时给中文原因，
             // 错误区自带“重试”按钮。
+            // `withTimeout` 的 operation 是 @Sendable 闭包：`appState`
+            //（非 Sendable 的 @Observable 类）不能被它捕获。先在主线程上
+            // 把地址取出来，只把 Sendable 的字符串传进去。
+            let backendBaseURL = appState.backendBaseURL
             let result = try await withTimeout(seconds: 60) {
                 try await client.interpret(
                     paper: paper, engine: engine,
-                    backendBaseURL: appState.backendBaseURL)
+                    backendBaseURL: backendBaseURL)
             }
             AIInterpretationCache.save(result)
             aiInterpretation = result

@@ -274,68 +274,25 @@ private struct SavedPapersListView: View {
                     .foregroundStyle(.secondary)
             }
             if appState.savedPapers.isEmpty {
-                ContentUnavailableView {
-                    Label("暂无收藏", systemImage: "bookmark")
-                } description: {
-                    Text("在论文页点书签即可收藏。")
-                } actions: {
-                    Button("去 Today 看看") { appState.selectedTab = .today }
-                    Button("去 Feeds 看看") { appState.selectedTab = .feeds }
-                }
+                emptyStateView
             } else {
                 ForEach(appState.savedPapers) { paper in
-                    Button {
-                        if isSelecting {
-                            if selectedPaperIDs.contains(paper.id) {
-                                selectedPaperIDs.remove(paper.id)
-                            } else {
-                                selectedPaperIDs.insert(paper.id)
-                            }
-                        } else {
-                            appState.selectedPaper = paper
-                        }
-                    } label: {
-                        HStack {
-                            if isSelecting {
-                                Image(systemName: selectedPaperIDs.contains(paper.id) ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(selectedPaperIDs.contains(paper.id) ? .accent : .secondary)
-                            }
-                            PaperRowView(paper: paper, isSaved: true, isRead: appState.isRead(paper))
-                        }
-                    }
+                    SavedPaperRowView(
+                        paper: paper,
+                        isSelecting: isSelecting,
+                        isSelected: selectedPaperIDs.contains(paper.id),
+                        isRead: appState.isRead(paper),
+                        onTap: { handleRowTap(paper) },
+                        onTag: { taggingPaper = paper; newTagText = "" }
+                    )
                     .buttonStyle(.plain)
                     .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                     .listRowBackground(Color.clear)
-                    .contextMenu {
-                        Button {
-                            taggingPaper = paper
-                            newTagText = ""
-                        } label: {
-                            Label("添加标签…", systemImage: "tag")
-                        }
-                    }
                 }
             }
         }
         .navigationTitle("收藏的论文")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(isSelecting ? "取消" : "选择") {
-                    isSelecting.toggle()
-                    if !isSelecting { selectedPaperIDs.removeAll() }
-                }
-                .disabled(appState.savedPapers.isEmpty)
-            }
-            if isSelecting {
-                ToolbarItem(placement: .bottomBar) {
-                    Button("对比（\(selectedPaperIDs.count)）") {
-                        comparisonPapers = appState.savedPapers.filter { selectedPaperIDs.contains($0.id) }
-                        isShowingComparison = true
-                    }
-                    .disabled(!(2...5).contains(selectedPaperIDs.count))
-                }
-            }
-        }
+        .toolbar { toolbarContent }
         .navigationDestination(isPresented: $isShowingComparison) {
             CompareTableView(papers: comparisonPapers, backendBaseURL: appState.backendBaseURL)
         }
@@ -354,6 +311,85 @@ private struct SavedPapersListView: View {
         } message: {
             if let paper = taggingPaper {
                 Text("给“\(paper.title)”打标签，标签存在论文的关键词里。")
+            }
+        }
+    }
+
+    // MARK: - 拆出来的小块（Xcode 编译错修法）
+    //
+    // 原先整个 body 是一个表达式：List 里套空状态（含 actions）+
+    // ForEach 里套 Button（动作闭包 + label 闭包 + 三元图标 + 三元颜色
+    // + PaperRowView）再加 toolbar 与 alert，编译器在合理时间内推不出
+    // 类型（LibraryView.swift:289）。拆成带明确类型的三块后每块都小，
+    // 显示与交互不变。
+
+    private var emptyStateView: some View {
+        ContentUnavailableView {
+            Label("暂无收藏", systemImage: "bookmark")
+        } description: {
+            Text("在论文页点书签即可收藏。")
+        } actions: {
+            Button("去 Today 看看") { appState.selectedTab = .today }
+            Button("去 Feeds 看看") { appState.selectedTab = .feeds }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button(isSelecting ? "取消" : "选择") {
+                isSelecting.toggle()
+                if !isSelecting { selectedPaperIDs.removeAll() }
+            }
+            .disabled(appState.savedPapers.isEmpty)
+        }
+        if isSelecting {
+            ToolbarItem(placement: .bottomBar) {
+                Button("对比（\(selectedPaperIDs.count)）") {
+                    comparisonPapers = appState.savedPapers.filter { selectedPaperIDs.contains($0.id) }
+                    isShowingComparison = true
+                }
+                .disabled(!(2...5).contains(selectedPaperIDs.count))
+            }
+        }
+    }
+
+    private func handleRowTap(_ paper: Paper) {
+        if isSelecting {
+            if selectedPaperIDs.contains(paper.id) {
+                selectedPaperIDs.remove(paper.id)
+            } else {
+                selectedPaperIDs.insert(paper.id)
+            }
+        } else {
+            appState.selectedPaper = paper
+        }
+    }
+}
+
+/// 一行收藏论文（从 `SavedPapersListView.body` 里拆出来，单独成 struct
+/// 后编译器逐块推断类型，不再超时；显示与交互与原来一致）。
+private struct SavedPaperRowView: View {
+    var paper: Paper
+    var isSelecting: Bool
+    var isSelected: Bool
+    var isRead: Bool
+    var onTap: () -> Void
+    var onTag: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack {
+                if isSelecting {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(isSelected ? .accent : .secondary)
+                }
+                PaperRowView(paper: paper, isSaved: true, isRead: isRead)
+            }
+        }
+        .contextMenu {
+            Button(action: onTag) {
+                Label("添加标签…", systemImage: "tag")
             }
         }
     }

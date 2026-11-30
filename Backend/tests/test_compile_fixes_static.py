@@ -32,6 +32,25 @@ that counts. Covers the 16 errors the user pasted back, in order:
     keeps only the View. Sweep of the other new view files found no
     second instance (their @ViewBuilder bodies hold Views only; the
     `.append(` hits in ReaderView are plain String helpers, not builders).
+20-23. Second batch (user rebuilt on the new main, 2026-11-30):
+    ReaderView.swift:545: non-Sendable AppState escapes a MainActor
+    context — `appState.backendBaseURL` was read inside withTimeout's
+    @Sendable closure; fixed by hoisting the String out first.
+    SubscriptionDetailView.swift:191 / AISettingsView.swift:148:
+    redundant `await` before synchronous @MainActor calls (the callers
+    are MainActor-isolated Views) — dropped.
+    APIClient.swift:381: `var components` never mutated in post() —
+    now `let` (the get() one at :338 IS mutated, left as `var`).
+24. LibraryView.swift:289: the compiler could not type-check the whole
+    SavedPapersListView.body in reasonable time (List + empty state with
+    actions + ForEach row with Button/action+label closures, ternary
+    icon/color, PaperRowView, toolbar, alert in one expression) — the
+    row is now a separate SavedPaperRowView struct, the empty state and
+    the toolbar are typed computed properties; display and behaviour
+    unchanged. Sweep: ReaderView's body is already section-split,
+    FeedsView rows are already SubscriptionRow, TodayView is small;
+    LibraryView's other lists are plain rows without the nested
+    ternary/selection logic — no second timeout-prone expression found.
 """
 import re
 import sys
@@ -258,3 +277,87 @@ def test_reader_view_append_hits_are_plain_string_helpers():
     assert "private var readingEstimateText: String {" in src
     assert "func bibTeX(for paper: Paper) -> String {" in src
     assert "func ris(for paper: Paper) -> String {" in src
+
+
+# ---- Second batch: 4 user-reported errors + LibraryView type-check timeout ----
+
+SUBSCRIPTION_DETAIL = IOS / "Features/Feeds/SubscriptionDetailView.swift"
+AI_SETTINGS = IOS / "Features/Settings/AISettingsView.swift"
+API_CLIENT = IOS / "Networking/APIClient.swift"
+LIBRARY_VIEW = IOS / "Features/Library/LibraryView.swift"
+
+
+def test_readerview_hoists_backend_base_url_out_of_sendable_closure():
+    """ReaderView.swift:545: withTimeout's operation is @Sendable, so the
+    non-Sendable AppState must not be captured inside it. The address is
+    hoisted to a local String first; the closure only sees the String
+    (plus Sendable client/paper/engine)."""
+    src = read(READER_VIEW)
+    assert "let backendBaseURL = appState.backendBaseURL" in src
+    block = src[src.index("func runInterpretation"):]
+    block = block[: block.index("} catch {")]
+    # Split on the real call, not the word in the comment above it.
+    closure = block.split("withTimeout(seconds: 60) {", 1)[1]
+    assert "appState.backendBaseURL" not in closure, (
+        "appState.backendBaseURL is still read inside the withTimeout closure"
+    )
+    assert "backendBaseURL: backendBaseURL" in closure
+
+
+def test_subscription_detail_no_redundant_await():
+    """SubscriptionDetailView.swift:191: `ingestDetailPapers` is a sync
+    @MainActor method and load() is MainActor-isolated, so no await."""
+    src = read(SUBSCRIPTION_DETAIL)
+    assert "await appState.ingestDetailPapers" not in src
+    assert "appState.ingestDetailPapers(result.papers, for: sub.id)" in src
+
+
+def test_ai_settings_no_redundant_await():
+    """AISettingsView.swift:148: `OnDeviceAvailability.current()` is a
+    sync @MainActor static func and refreshOnDeviceStatus() is
+    MainActor-isolated, so no await."""
+    src = read(AI_SETTINGS)
+    assert "await OnDeviceAvailability.current()" not in src
+    assert "onDeviceStatus = OnDeviceAvailability.current()" in src
+
+
+def test_api_client_post_components_is_let():
+    """APIClient.swift:381: `var components` in post() is never mutated
+    (only .url is read) — now `let`. The get() one at :338 IS mutated
+    (queryItems assigned) and must stay `var`."""
+    src = read(API_CLIENT)
+    post = src[src.index("private func post"):]
+    assert "let components = URLComponents(url: baseURL.appendingPathComponent(path)" in post
+    assert "var components = URLComponents(url: baseURL.appendingPathComponent(path)" not in post
+    get = src[: src.index("private func post")]
+    assert "var components = URLComponents(url: baseURL.appendingPathComponent(path)" in get
+
+
+def test_library_saved_row_extracted_from_list_body():
+    """LibraryView.swift:289: the SavedPapersListView body timed out the
+    type checker. The row is now a separate struct with explicit Bool
+    inputs (no ternary icon/color logic left in the list body), the
+    empty state and toolbar are typed computed properties."""
+    src = read(LIBRARY_VIEW)
+    assert "private struct SavedPaperRowView: View {" in src
+    assert "SavedPaperRowView(" in src
+    assert "private var emptyStateView: some View {" in src
+    assert "private var toolbarContent: some ToolbarContent {" in src
+    assert "private func handleRowTap(_ paper: Paper)" in src
+    # The timeout-causing ternaries no longer live in the list body:
+    # the row view takes plain Bools instead.
+    assert 'selectedPaperIDs.contains(paper.id) ? "checkmark.circle.fill"' not in src
+    assert "isSelected ? \"checkmark.circle.fill\" : \"circle\"" in src
+
+
+def test_no_other_redundant_awaits_on_sync_mainactor_calls():
+    """Sweep: no other `await` in front of a known-synchronous @MainActor
+    call. (Async ones — refreshToday, Store.syncSubscriptions,
+    RSSClient.fetchFeed — legitimately keep their await.)"""
+    for path in [SUBSCRIPTION_DETAIL, AI_SETTINGS, READER_VIEW, IOS / "Features/Today/TodayView.swift"]:
+        src = read(path)
+        assert "await appState.ingestDetailPapers" not in src
+        assert "await OnDeviceAvailability.current()" not in src
+        assert "await PaperQAStore.append" not in src
+        assert "await PaperComparisonStore.save" not in src
+        assert "await AIInterpretationCache.save" not in src

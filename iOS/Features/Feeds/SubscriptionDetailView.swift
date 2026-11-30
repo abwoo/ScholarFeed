@@ -188,7 +188,9 @@ struct SubscriptionDetailView: View {
         // rule as the Today refresh), and the check stamp is persisted
         // via Store.updateSubscription — lastCheckedAt / lastError now
         // have StoredSubscription columns and survive relaunch.
-        await appState.ingestDetailPapers(result.papers, for: sub.id)
+        // `ingestDetailPapers` 是同步的 @MainActor 方法，调用方 `load()`
+        // 也在主线程隔离里，不需要 `await`（Xcode 报“await 后无异步操作”）。
+        appState.ingestDetailPapers(result.papers, for: sub.id)
         if let index = appState.subscriptions.firstIndex(where: { $0.id == sub.id }) {
             appState.subscriptions[index].lastCheckedAt = Date()
             appState.subscriptions[index].lastError = result.error
