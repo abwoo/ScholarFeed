@@ -12,7 +12,7 @@
 
 | # | 事项 | 需要什么 | 闭合条件 |
 |---|---|---|---|
-| 1 | iOS 编译 | Mac + Xcode 26（`cd iOS && xcodegen generate`，需先 `brew install xcodegen`） | `⌘R` 跑起来、`⌘U` 跑通 iOS 测试（4 组）。**用户已在 Mac 上编过（2026-11-30），编译无 bug**，9 处修复已合并进仓库（含 `ScholarFeed.xcodeproj`）；本轮改动后需重新编译一次 |
+| 1 | iOS 编译 | Mac + Xcode 26（`cd iOS && xcodegen generate`，需先 `brew install xcodegen`） | `⌘R` 跑起来、`⌘U` 跑通 iOS 测试（4 组）。**用户已在 Mac 上编过两轮（2026-11-30）：第一轮 9 处 Xcode 修复已合并；第二轮又编出 16 条错（见 §7f），已逐条修完推库，需拉最新 main 重新编译一次** |
 | 2 | iPhone 真机验证 | 真机 + 开发者账号（免费个人账号可先跑通调试） | 真机走查 Today → Feeds → Reader 全流程，确认 (14)；**并复核本轮真机反馈修复**：空状态 → 导 OPML → 建分类/删订阅 → 点“值得精读”进 Reader → Library 四项点进详情 → 搜索保存/删除检索；**再复核 Reader 真机反馈轮（2026-11-30，见 §4g）**：点文章进 Reader 看转圈与标题摘要 → 点 ••• 逐个试离线下载/阅读 PDF/打开原文 → 选中一段文字做高亮、写笔记、重启后检查还在不在；**再复核日常 RSS 审计轮**：加订阅 → 刷新 → 看未读 → 点文章 → 标已读 → 收藏 → 搜索 → 重启后检查（订阅/分类/已读/收藏/保存检索/折叠状态都在）；**再复核插件找不到修复轮（2026-11-30，见 §4h）**：打开设置找插件 → 看到三个 → 开关删除各试一次 → 重启后端与 App 后检查还在 → 看各页面小字是不是干净了 → Reader 里长按选中摘要文字点“高亮”，文本变黄，点黄字写笔记、重启后还在 |
 | 3 | `docker compose up` | 有 docker 的机器；`cp Infrastructure/.env.example Infrastructure/.env`（只填占位，不写真实 Key） | `docker compose up --build`，四服务（api / worker / postgres / redis）健康 |
 | 4 | 后端真实启动 + 建表懒加载验证 | 同 3；Postgres 就绪 | `curl localhost:8000/health` 200；`GET /feeds/` 200 且建表已由首次 DB 请求自动完成（`api/deps.py` 懒加载，只在 SQLite 上测过，Postgres 上须复核一次）；`seed_demo.py --write` 跑一次并核对入库 5 条 |
@@ -220,3 +220,15 @@ iOS 端状态已核实：删除 / 开关 / 断开走 UserDefaults overrides（`P
 - 诚实局限：AI 解读/问答/对比/引用四处缓存都是后端进程内存、重启即失（iOS 侧 UserDefaults 缓存 7 天可顶一层）；Apple Intelligence 诊断只能分清三种系统原因，系统侧“模型没交给第三方 App 用”的状态无法从 App 内验证，需真机看状态行；预计时间仍是 400 字/200 词的公开估算口径，不是实测值；日期统一只覆盖调用了 `SFDateFormatting` 的 9 处，`Text(date, style:)` 的系统默认格式如仍有残留，需真机逐页核对。
 - 仍未做的三项（与第二档收尾时一致，未变）：docker `.env`/Key 透传与 beat 拆分；同步水位服务端单调序号；插件 store 双引擎合并与鉴权体系。
 - 仍需用户在真机上复核：Today 页刷新与稍后读入口；Feeds 页分类折叠、订阅详情拉取、删除确认；Search 页防抖搜索与保存检索可见；Library 页收藏/离线 PDF/标签/阅读历史点进详情、Zotero 同步页；Reader 页 ••• 菜单三操作、DOI 链接、全文/问答/图表、设备端失败兜底按钮；设置页 AI 引擎区状态行与“重新检查”按钮、插件页。编译时重点看 4 个新文件的 target 注册与 `OnDeviceAvailability` 的 `#if canImport(FoundationModels)` 两分支。
+- 更正（2026-11-30 编译修复轮）：上文“Widget/Share 扩展未引用这三份 helper，按规则不编进扩展”是错的——Widget 与 Share 扩展都编 `OPMLParser.swift`，而它用 `UserFacingErrors.swift` 里的 `userFacingMessage` 与 `SafeURL`，所以 `UserFacingErrors.swift` 必须进两个扩展 target，见 §7f。
+
+## 7f. 用户真机编译错误修复轮（2026-11-30；用户在 Mac 上编出 16 条错，逐条修完）
+
+- 根因（最重要的一条）：`OPMLParser.swift` 的 7 条错（`userFacingMessage` / `SafeURL` 找不到）不是 app target 缺文件——app target 早就有 `UserFacingErrors.swift`。真正的原因是 Widget 与 Share 扩展 target 也编 `OPMLParser.swift`，却没编 `UserFacingErrors.swift`（提交的 pbxproj 是手维护的，扩展相里漏了它；`project.yml` 里扩展的 Core 是整目录引入，本来就会带上它，`xcodegen generate` 后不缺）。修法：pbxproj 里给 Widget 与 Share 各补一个 `UserFacingErrors.swift` 的 BuildFile（新 ID，各出现 2 次：定义 + 引用），4 个 Sources 相现在全有它；扩展其余文件已扫过，没有第二处用 app-only 符号（`SharedDigestStore` 等都在扩展相里）。
+- `AIClient.swift:187`：异步闭包不能包进 `MainActor.run`（Xcode 26 重载决议失败）。已拆开：同步的 `MainActor.run` 只查 availability，建会话与 `respond(to:)` 改走 `Task { @MainActor in }`（无论该 SDK 下是否要求 MainActor 隔离都能编过）；顺序与文案不变（先查可用性、不可用时抛原来的中文原因）。
+- `AIClient.swift:286`：`parseProviderJSON` 是 throwing 调用，漏了 `try`，已补。
+- `ReadLater.swift:51`：`StoredReadLater` 的指定初始化器里调 `self.init` 委托，改成 `convenience init`；唯一调用点签名不变。其余 5 个 @Model 类（StoredPaper / StoredSubscription / StoredCollection / StoredHighlight / StoredPaperNote）已扫过，初始化器都是直接赋值，无第二处委托。
+- `SFDateFormatting.swift:19/31/33/34`：`.abbreviated` / `.shortened` 是新 `FormatStyle` 的成员，不是 `DateFormatter.Style` 的（后者只有 `.none` / `.short` / `.medium` / `.long` / `.full`）。全文件改成 `date.formatted(Date.FormatStyle(...).locale(zhCN))`，显示不变（纯日期仍为 `2026年11月30日`，当日时间仍为 `20:18` 式）。全库其余 `DateFormatter` 用法已扫过，都是 `dateFormat` 字符串或合法 Style，无第二处。
+- `HighlightTextView.swift:235/237`：`insertSibling` 只接受 `UIMenu` 不接受 `UIAction`。有标准编辑菜单那支把 action 包一层 `UIMenu(title: "", children: [action])` 再插 sibling；无菜单那支仍走 `insertChild(action, atEndOfMenu: .root)` 不变。全库 `UIMenuBuilder` 调用点已扫过，只有这一处。
+- `ReaderFullText.swift:154/155`：`sourceLine` 的 `@ViewBuilder` 里混进了 `parts.append(...)`——builder 把无 else 的 if 当成条件 View 分支，`append` 返回的 `()` 不是 View。已把组装移到普通函数 `sourceParts()`，ViewBuilder 里只留 View；显示不变（来源名 + 缓存说明同一行）。其余 8 个新视图文件的 @ViewBuilder 已逐个读过，只有 View；`ReaderView.swift` 里的 `.append(` 都在普通 String 辅助函数（`readingEstimateText` / `bibTeX` / `ris`）里，不在 builder 里。
+- 回归测试：`Backend/tests/test_compile_fixes_static.py` 新增 15 个（4 相成员、定义存在、MainActor.run 拆分、`try`、convenience init、@Model 扫查、FormatStyle、insertSibling 包 Menu、sourceLine 拆分、ViewBuilder 扫查），另把 `test_risk_sweep_static.py` 的扩展相计数 10 改成 11（补进 `UserFacingErrors.swift` 后各 11 个）。全量 `./run_tests.sh` **474 passed**（459 + 新增 15）。iOS 只做静态检查（54 个 Swift 文件括号平衡，剥离字符串/注释后计数），**本机无 Xcode，未编译**——本轮修完仍需用户在 Mac 上拉最新 main 重新编译验证。

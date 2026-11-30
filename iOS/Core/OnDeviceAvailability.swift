@@ -27,7 +27,9 @@ import FoundationModels
 // 跑到 `SystemLanguageModel.default.availability`——链不上会在启动时
 // dyld 失败，根本到不了这一步；部署目标 iOS 26.0（project.yml 与
 // pbxproj 一致）、SDK 为 Xcode 26 的 iphoneos、Swift 6.0；
-// 会话创建与可用性检查都在 `MainActor.run` 里（见 AIClient.swift:187–188），
+// 可用性检查用同步的 `MainActor.run`，建会话与调模型用
+// `Task { @MainActor in }`（见 AIClient.swift 的 interpretOnDevice，
+// 2026-11-30 编译修复：异步闭包不能包进 MainActor.run）；
 // 顺序是先查 availability 再建 `LanguageModelSession`；原生 App 用
 // Foundation Models 不需要额外的 entitlement 与 Info.plist 键
 // （Apple 官方文档未列出；网上流传的 entitlement / plist 键是

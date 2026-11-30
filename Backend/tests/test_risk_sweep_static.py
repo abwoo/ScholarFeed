@@ -103,7 +103,7 @@ def test_every_disk_swift_file_is_in_some_sources_phase():
     assert disk <= in_phases, f"swift files with no Sources phase: {sorted(disk - in_phases)}"
 
 
-def test_extension_targets_have_ten_sources_each():
+def test_extension_targets_have_eleven_sources_each():
     pbx = read(PBXPROJ)
     phases = re.findall(
         r"(\w{24}) /\* Sources \*/ = \{\s*isa = PBXSourcesBuildPhase;.*?files = \((.*?)\);",
@@ -113,9 +113,13 @@ def test_extension_targets_have_ten_sources_each():
     # Widgets phase id 79E2EAF70A6EB32A0816E713, Share phase id 9789C8C3CCBCC9E5CE800E2B
     for pid in ("79E2EAF70A6EB32A0816E713", "9789C8C3CCBCC9E5CE800E2B"):
         names = re.findall(r"/\* (\S+\.swift) in Sources \*/", by_id[pid])
-        assert len(names) == 10, f"phase {pid[:8]} has {len(names)} files, expected 10"
+        # 11 since the 2026-11-30 compile fix: UserFacingErrors.swift was
+        # added to both extension phases (OPMLParser.swift compiles there
+        # and needs its userFacingMessage / SafeURL).
+        assert len(names) == 11, f"phase {pid[:8]} has {len(names)} files, expected 11"
         assert "AppearanceOptions.swift" in names
         assert "StoreBackup.swift" in names
+        assert "UserFacingErrors.swift" in names
 
 
 def test_bundle_loader_gone_and_plugins_json_excluded():

@@ -85,6 +85,8 @@
 		1C96C7852CEFD4B8F9556673 /* ReadLater.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2695AAA5B7D7C36555796718 /* ReadLater.swift */; };
 		05767605E76A489D8FF320F0 /* UserFacingErrors.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A4CB45B44986B8025DDD533 /* UserFacingErrors.swift */; };
 		233678B66EFBD170DDE5065C /* UserFacingErrors.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A4CB45B44986B8025DDD533 /* UserFacingErrors.swift */; };
+		42ED5AE3F813DA244C722A2C /* UserFacingErrors.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A4CB45B44986B8025DDD533 /* UserFacingErrors.swift */; };
+		761C1110FD83F0F49D964F6D /* UserFacingErrors.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A4CB45B44986B8025DDD533 /* UserFacingErrors.swift */; };
 		24818E9B6C8D69E11D8CB673 /* OnDeviceAvailability.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8E426EF7A4234A9A2A2E50C /* OnDeviceAvailability.swift */; };
 		D432E28D0ADCC61C23B42F39 /* OnDeviceAvailability.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8E426EF7A4234A9A2A2E50C /* OnDeviceAvailability.swift */; };
 		62A3F6AF76058303902FD541 /* SFDateFormatting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8435DE38D1B24706456BE68F /* SFDateFormatting.swift */; };
@@ -571,6 +573,7 @@
 				E8AD3775B865B73364279B53 /* UUIDv5.swift in Sources */,
 				8E23ABEE2A21AF491AE1D74E /* AppearanceOptions.swift in Sources */,
 				573F08E9827651FA71B26BB2 /* StoreBackup.swift in Sources */,
+				42ED5AE3F813DA244C722A2C /* UserFacingErrors.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -588,6 +591,7 @@
 				CCEEB4E06937918161599D1B /* UUIDv5.swift in Sources */,
 				8E23ABEE2A21AF491AE1D74E /* AppearanceOptions.swift in Sources */,
 				573F08E9827651FA71B26BB2 /* StoreBackup.swift in Sources */,
+				761C1110FD83F0F49D964F6D /* UserFacingErrors.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

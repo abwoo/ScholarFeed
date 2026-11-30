@@ -2,7 +2,10 @@ import Foundation
 
 /// 统一的日期显示（2026-11-30，术语/日期一致性收尾）。
 ///
-/// 规则：
+/// 规则（注意：`.abbreviated` / `.shortened` 是新 `FormatStyle` 的成员，
+/// 不是 `DateFormatter.Style` 的——`DateFormatter.Style` 只有
+/// `.none` / `.short` / `.medium` / `.long` / `.full`，旧写法在
+/// Xcode 26 下编不过。本文件统一走 `date.formatted(...)` + 强制 `zh_CN`）：
 /// - 发表/加入/提问等纯日期一律用 `dateString`：`.abbreviated` + 强制 `zh_CN`
 ///   （不用系统 locale，也不走 `Text(date, style: .date)` 的默认格式）。
 /// - “上次检查 / 最近同步 / 更新于”这类时间戳用 `relativeTimestamp`：
@@ -14,26 +17,16 @@ enum SFDateFormatting {
 
     /// 纯日期：`2026年11月30日`。
     static func dateString(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = zhCN
-        formatter.dateStyle = .abbreviated
-        formatter.timeStyle = .none
-        return formatter.string(from: date)
+        date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted).locale(zhCN))
     }
 
     /// 时间戳：当日内的只显示时间（如 `20:18`），跨日的带日期
     /// （如 `2026年11月29日 20:18`）。
     static func relativeTimestamp(_ date: Date, now: Date = Date()) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = zhCN
         if Calendar.current.isDate(date, inSameDayAs: now) {
-            formatter.dateStyle = .none
-            formatter.timeStyle = .shortened
-        } else {
-            formatter.dateStyle = .abbreviated
-            formatter.timeStyle = .shortened
+            return date.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(zhCN))
         }
-        return formatter.string(from: date)
+        return date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(zhCN))
     }
 
     /// 解析 ISO 8601 字符串（Zotero `dateModified` 与本地 `updatedAt`

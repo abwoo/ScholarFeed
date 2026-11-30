@@ -150,14 +150,24 @@ struct FullTextSection: View {
 
     @ViewBuilder
     private func sourceLine(entry: FullTextCache.Entry, fromCache: Bool) -> some View {
+        // 注意：组装 parts 的 if/append 语句不能留在 @ViewBuilder 里——
+        //  builder 会把无 else 的 if 当成条件 View 分支，`append` 返回的
+        // `()` 不是 View，Xcode 26 报错 Type '()' cannot conform to 'View'
+        // （2026-11-30 编译修复）。组装移到下面的普通函数里，这里只留 View。
+        let parts = sourceParts(entry: entry, fromCache: fromCache)
+        if !parts.isEmpty {
+            Text(parts.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    /// 来源行文案的组装（普通函数，不是 ViewBuilder）：来源名 + 缓存说明。
+    private func sourceParts(entry: FullTextCache.Entry, fromCache: Bool) -> [String] {
         var parts: [String] = []
         if let source = entry.source, !source.isEmpty { parts.append("来源：\(source)") }
         if fromCache {
             parts.append("本地缓存（于 \(SFDateFormatting.dateString(entry.fetchedAt))抓取，7 天内有效）")
         }
-        if !parts.isEmpty {
-            Text(parts.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
-        }
+        return parts
     }
 
     /// 全文显示：不太长时复用摘要的 HighlightableAbstractView

@@ -48,7 +48,10 @@ final class StoredReadLater {
         self.sourceRaw = source.rawValue
     }
 
-    init(paper: Paper, source: ReadLaterSource, addedAt: Date = Date()) {
+    /// 便利初始化器：指定初始化器不能委托（`self.init`），@Model 类也一样，
+    /// 所以这一支必须是 `convenience init`，经由上面的指定初始化器赋值。
+    /// 调用点不变：`StoredReadLater(paper:source:)` 签名与之前完全相同。
+    convenience init(paper: Paper, source: ReadLaterSource, addedAt: Date = Date()) {
         self.init(paperID: paper.id, source: source, addedAt: addedAt)
     }
 }

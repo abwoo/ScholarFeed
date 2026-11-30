@@ -232,7 +232,13 @@ final class HighlightSelectableTextView: UITextView {
             self.selectedRange = NSRange(location: NSMaxRange(range), length: 0)
         }
         if builder.menu(for: .standardEdit) != nil {
-            builder.insertSibling(action, afterMenu: .standardEdit)
+            // `insertSibling(_:afterMenu:)` 只接受 `UIMenu`，不接受 `UIAction`
+            // （2026-11-30 编译修复：直接传 action 会报 Cannot convert
+            // value of type 'UIAction' to expected argument type 'UIMenu'）。
+            // 包一层无标题菜单再插 sibling，语义不变：“高亮”仍插在标准
+            // 编辑菜单后面。`insertChild` 那支接受 `UIMenuElement`，
+            // 传 UIAction 本身即可，不用包。
+            builder.insertSibling(UIMenu(title: "", children: [action]), afterMenu: .standardEdit)
         } else {
             builder.insertChild(action, atEndOfMenu: .root)
         }

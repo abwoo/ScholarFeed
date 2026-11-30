@@ -177,21 +177,27 @@ struct AIClient: Sendable {
         先写短摘要，空一行，再写“关键点：”然后每行一个关键点。
         """
         do {
-            // The whole on-device call runs on the main actor: whether
-            // `LanguageModelSession` / `SystemLanguageModel` are
-            // MainActor-isolated in this SDK is not something to gamble
-            // a build on under Swift 6 complete concurrency. The hop is
-            // free here — `respond(to:)` suspends while the model works,
-            // it does not block the main thread — and the only capture
-            // is the Sendable `prompt` String.
-            let (summary, keyPoints) = try await MainActor.run {
-                if let reason = OnDeviceAvailability.unavailableReason(from: SystemLanguageModel.default.availability) {
-                    throw AIClientError.onDeviceUnavailable(reason.message)
-                }
+            // 可用性检查是同步的：只把这一步放进 MainActor.run（同步闭包，
+            // `unavailableReason` 本身就是 @MainActor）。异步的建会话 +
+            // 调模型不能包进 MainActor.run——Xcode 26 下异步闭包的重载
+            // 决议会失败（旧 187 行错：Cannot pass function of type
+            // '@Sendable () async throws -> (_, _)'）；改用
+            // `Task { @MainActor in }`，无论 `LanguageModelSession` /
+            // `respond(to:)` 在该 SDK 下是否要求 MainActor 隔离都能编过
+            // （不要求时在主线程跑也合法）。`respond(to:)` 本身会挂起，
+            // 不占主线程。唯一捕获是 Sendable 的 `prompt` String。
+            // 顺序不变：先查可用性，不可用时抛原来的中文原因。
+            let unavailableReason = MainActor.run {
+                OnDeviceAvailability.unavailableReason(from: SystemLanguageModel.default.availability)
+            }
+            if let reason = unavailableReason {
+                throw AIClientError.onDeviceUnavailable(reason.message)
+            }
+            let (summary, keyPoints) = try await Task { @MainActor in
                 let session = LanguageModelSession()
                 let response = try await session.respond(to: prompt)
                 return Self.splitOnDeviceResponse(response.content)
-            }
+            }.value
             return AIInterpretation.onDeviceSummary(
                 paperID: paper.id, summary: summary, keyPoints: keyPoints)
         } catch let error as AIClientError {
@@ -283,8 +289,8 @@ struct AIClient: Sendable {
               !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw AIClientError.invalidResponse
         }
-        return Self.parseProviderJSON(content, paper: paper, fullText: fullText,
-                                      engine: .api, model: config.model)
+        return try Self.parseProviderJSON(content, paper: paper, fullText: fullText,
+                                          engine: .api, model: config.model)
     }
 
     /// 解析模型返回的 JSON：六字段齐全、quote 逐字核验、缺全文时方法与
