@@ -3,6 +3,17 @@ import Foundation
 /// Deduplication rules:
 /// DOI is the primary key; fall back to arXiv ID, then PMID, then a
 /// normalised title. Two papers with the same key are the same paper.
+///
+/// LOCAL-ONLY, LIGHTWEIGHT: this is just the on-device pass for the local
+/// RSS mode (RSSClient) and for merging already-fetched lists in memory.
+/// The backend is canonical for deduplication -- DOI/PMID/arXiv exact
+/// match plus title+author+year similarity in
+/// `Backend/deduplication/dedup.py` (with batch pre-ingestion dedup in
+/// `Backend/ingestion/dedup_preprocess.py`). Anything the backend serves
+/// is already deduplicated; this file must never re-decide identity
+/// differently (e.g. it deliberately has no similarity threshold, only
+/// exact keys, so it cannot merge two distinct papers the backend kept
+/// apart). Do not "upgrade" this file into a second similarity engine.
 enum Deduplication {
 
     static func key(for paper: Paper) -> String {

@@ -19,7 +19,7 @@ docker compose up --build
 ```bash
 cd Backend
 python3 -m py_compile $(find . -name '*.py')   # 全部 py 文件编译检查
-PYTHONPATH=$HOME/.local/lib/python3.12/site-packages python3 -m pytest tests/ -v
+../run_tests.sh                              # 全量测试（从项目根跑，不要直接 python3 -m pytest）
 python3 seeds/seed_demo.py
 # 打印 5 条公开演示源；加 --write 才写库
 ```

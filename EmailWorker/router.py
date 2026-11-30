@@ -85,15 +85,3 @@ def route(email: ParsedEmail) -> str:
         return "springer_nature_toc"
 
     return "generic"
-
-
-def explain_route(email: ParsedEmail) -> dict:
-    """Routing decision + the signals that fired, for debugging/logs."""
-    name = route(email)
-    return {
-        "parser": name,
-        "from": email.from_addr,
-        "from_domain": email.from_domain,
-        "subject": email.subject,
-        "recognized": name != "generic",
-    }

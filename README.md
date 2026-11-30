@@ -4,6 +4,14 @@ Academic Feed Reader：**Reeder 的阅读体验 + Feedly 的订阅能力 + Googl
 
 > 状态：0.1.0，联调收尾 2026-11-30。核心代码已就位、测试已通过、契约已对齐，但**未在 Xcode 编译、未跑过 docker、未在真机验证、未用真实邮件验证**。逐项状态见 [`ACCEPTANCE.md`](ACCEPTANCE.md)，已知限制见 [`Documentation/known-limitations.md`](Documentation/known-limitations.md)。不要把本文当作“已完成”的声明。
 
+## 跑测试（一条命令）
+
+```bash
+./run_tests.sh   # 全量：Backend + EmailWorker；首次运行会自动建 ./.venv 并装依赖
+```
+
+不要直接跑 `python3 -m pytest`：pytest 是 pip `--user` 装的，系统 Python 找不到它（还会缺 fastapi）。`run_tests.sh` 会优先复用已有的 `./.venv`，否则新建一个装 `Backend/requirements.txt`；不写死任何个人路径。
+
 ## 通用原则
 
 ScholarFeed 是给所有人用的通用产品：**出厂空状态，不预置任何订阅**。不内置任何个人的期刊清单、关键词清单或 OPML 文件；用户首次打开后自行添加订阅（RSS/Atom/JSON Feed、OPML 导入、关键词、作者、数据库提醒），或用 `Backend/seeds/seed_demo.py` 跑 5 条公开演示源做冒烟测试。付费数据库、机构授权、学校邮箱、域名、Apple 开发者账号一律不是前置条件，只做可选增强。
@@ -38,7 +46,7 @@ scholarfeed/
 │   ├── scheduler/             # Celery：日报 08:30 Asia/Shanghai、Tier 1 轮询
 │   ├── notifications/         # APNs（占位，未配置）
 │   ├── seeds/                 # 演示导入 seed_demo.py（5 条公开源，默认 dry-run）
-│   ├── tests/                 # pytest 29 个测试 + README
+│   ├── tests/                 # pytest 106 个测试 + README
 │   └── README.md
 ├── EmailWorker/               # 邮件入站：MIME 解析 + 10 个解析器 + 路由
 │   ├── parsers/ samples/ tests/ cloudflare_worker.js worker.py
@@ -79,9 +87,7 @@ docker compose up --build
 
 ```bash
 cd ~/workspace/scholarfeed
-pip install -r Backend/requirements.txt
-python -m pytest Backend/tests/ -q      # 29 passed（2026-11-30 联调重跑）
-python -m pytest EmailWorker/tests/ -q  # 27 passed（2026-11-30 联调重跑；必须从项目根跑）
+./run_tests.sh   # 全量 133 passed（2026-11-30 D 组收尾重跑：Backend 106 + EmailWorker 27；必须从项目根跑）
 python -m py_compile $(find Backend EmailWorker -name '*.py')  # 全过
 ```
 

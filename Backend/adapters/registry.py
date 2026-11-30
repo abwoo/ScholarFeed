@@ -22,10 +22,6 @@ def get_adapter(source_type: str, source_id: str, **kwargs) -> SourceAdapter:
     return cls(source_id=source_id, **kwargs)
 
 
-def registered_types() -> list[str]:
-    return sorted(_REGISTRY)
-
-
 def _load_all() -> None:
     # Importing registers each adapter. Keep imports explicit so a missing dep fails loudly here.
     import adapters.arxiv.arxiv_adapter  # noqa: F401

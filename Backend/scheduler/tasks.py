@@ -9,6 +9,39 @@ import datetime as dt
 
 from scheduler.celery_app import celery_app
 
+# Session factory for DB-backed tasks. Production default is api.deps.SessionLocal
+# (imported lazily so importing this module never opens a DB connection);
+# tests override it with an in-memory SQLite sessionmaker.
+_session_factory = None
+
+
+def _get_session():
+    global _session_factory
+    if _session_factory is not None:
+        return _session_factory()
+    from api.deps import SessionLocal
+    return SessionLocal()
+
+
+def _persist_feed_health(source_id: str, status: str, http_status: int | None,
+                         items: int, latest_date, detail: str) -> int | None:
+    """Append one FeedHealth row; returns its id, or None if the DB is unavailable
+    (the check result itself is still returned to the caller)."""
+    from models import FeedHealth
+    db = _get_session()
+    try:
+        row = FeedHealth(source_id=source_id, status=status, http_status=http_status,
+                         items=items, latest_date=latest_date, detail=detail)
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        return row.id
+    except Exception:
+        db.rollback()
+        return None
+    finally:
+        db.close()
+
 
 @celery_app.task(name="scheduler.tasks.poll_tier1")
 def poll_tier1() -> dict:
@@ -37,17 +70,93 @@ def poll_tier2(queries: list[dict] | None = None) -> dict:
 
 @celery_app.task(name="scheduler.tasks.generate_daily_digest")
 def generate_daily_digest(user_id: int = 1) -> dict:
-    """08:30 Asia/Shanghai. Fetches the last 24 h (72 h on Mondays), scores, builds digest.
-
-    NOTE: persistence (Digest row + seen-DOI list) is wired by the API layer's DB session;
-    this task returns the digest dict so it is testable without a live DB.
-    """
+    """08:30 Asia/Shanghai. Fetches the last 24 h (72 h on Mondays) of papers
+    from the DB, scores them with the existing relevance scorer, builds the
+    digest with the existing build_digest, and persists one Digest row
+    (same user+date is updated, not duplicated)."""
     from intelligence.digest import build_digest
+    from intelligence.relevance import score_paper
+    from models import Digest, Paper, ResearchInterest
+
     today = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
     window_days = 3 if today.weekday() == 0 else 1  # Monday covers the weekend
-    digest = build_digest([], today)
+    cutoff = (dt.datetime.combine(today, dt.time.min, tzinfo=dt.timezone.utc)
+              - dt.timedelta(days=window_days))
+    db = _get_session()
+    try:
+        interests = db.query(ResearchInterest).filter(
+            ResearchInterest.user_id == user_id).all()
+        keywords = [{"keyword": ri.keyword, "cluster": ri.cluster,
+                     "weight": ri.weight} for ri in interests]
+        papers = (db.query(Paper)
+                  .order_by(Paper.published_date.desc().nullslast(),
+                            Paper.created_at.desc())
+                  .limit(50).all())
+        recent = []
+        for p in papers:
+            effective = p.published_date or p.created_at
+            if effective is not None:
+                eff = effective if effective.tzinfo is not None else effective.replace(tzinfo=dt.timezone.utc)
+                if eff >= cutoff:
+                    recent.append(p)
+            else:
+                recent.append(p)
+        if not recent:
+            # Nothing inside the window: fall back to the latest papers so a
+            # digest still reflects what is actually in the library.
+            recent = papers
+        scored: list[dict] = []
+        for p in recent:
+            score, matched = score_paper(p.title, p.abstract, keywords)
+            journal_tier = p.journal.tier if p.journal is not None else None
+            scored.append({"id": p.id, "title": p.title, "abstract": p.abstract,
+                           "journal_name": p.journal_name, "journal_tier": journal_tier,
+                           "published_date": p.published_date, "doi": p.doi,
+                           "keywords": matched or (p.keywords or []),
+                           "relevance_score": score})
+        # Theme strength first, then recency (build_digest re-sorts by
+        # relevance_score desc; pre-sort by recency so ties stay newest-first).
+        def _sort_key(d: dict):
+            v = d["published_date"]
+            if v is None:
+                return dt.datetime.min.replace(tzinfo=dt.timezone.utc)
+            return v if v.tzinfo is not None else v.replace(tzinfo=dt.timezone.utc)
+
+        scored.sort(key=_sort_key, reverse=True)
+        digest = build_digest(scored, today)
+        # Persist (upsert same user+calendar date).
+        stamp = dt.datetime.combine(today, dt.time.min, tzinfo=dt.timezone.utc)
+        existing = None
+        for d in db.query(Digest).filter(Digest.user_id == user_id).all():
+            dv = d.date
+            if isinstance(dv, dt.datetime) and dv.date() == today:
+                existing = d
+                break
+        if existing is not None:
+            existing.title = digest["title"]
+            existing.body_markdown = digest["body_markdown"]
+            existing.paper_ids = digest["paper_ids"]
+            existing.top_n = digest["top_n"]
+            row = existing
+        else:
+            row = Digest(user_id=user_id, date=stamp, title=digest["title"],
+                         body_markdown=digest["body_markdown"],
+                         paper_ids=digest["paper_ids"], top_n=digest["top_n"])
+            db.add(row)
+        db.commit()
+        db.refresh(row)
+        persisted = True
+    except Exception:
+        db.rollback()
+        persisted = False
+        row = None
+        digest = build_digest([], today)
+    finally:
+        db.close()
     return {"user_id": user_id, "date": today.isoformat(), "window_days": window_days,
-            "digest": digest, "note": "papers list empty until DB fetch is wired in api layer"}
+            "paper_count": len(digest.get("paper_ids") or []),
+            "digest_id": row.id if row is not None else None,
+            "persisted": persisted, "digest": digest}
 
 
 @celery_app.task(name="scheduler.tasks.check_feed_health")
@@ -56,15 +165,22 @@ def check_feed_health(url: str) -> dict:
     # "not_applicable" for JSON API endpoints instead of a false failure.
     from adapters.rss.health import check_feed
     r = check_feed(url)
+    persisted = _persist_feed_health(r.source_id, r.status, r.http_status,
+                                     r.items, r.latest_date, r.detail) is not None
     return {"source_id": r.source_id, "ok": r.ok, "status": r.status,
-            "http_status": r.http_status, "items": r.items, "detail": r.detail}
+            "http_status": r.http_status, "items": r.items, "detail": r.detail,
+            "persisted": persisted}
 
 
 @celery_app.task(name="scheduler.tasks.check_source_health")
 def check_source_health_task(source_type: str, source_id: str) -> dict:
     """Health check routed by source kind: RSS/Atom via check_feed, API
-    sources via their adapter's health_check (see adapters/rss/health.py)."""
+    sources via their adapter's health_check (see adapters/rss/health.py).
+    The result is persisted to FeedHealth so GET /health/feeds can serve it."""
     from adapters.rss.health import check_source_health
     r = check_source_health(source_type, source_id)
+    persisted = _persist_feed_health(r.source_id, r.status, r.http_status,
+                                     r.items, r.latest_date, r.detail) is not None
     return {"source_id": r.source_id, "ok": r.ok, "status": r.status,
-            "http_status": r.http_status, "items": r.items, "detail": r.detail}
+            "http_status": r.http_status, "items": r.items, "detail": r.detail,
+            "persisted": persisted}

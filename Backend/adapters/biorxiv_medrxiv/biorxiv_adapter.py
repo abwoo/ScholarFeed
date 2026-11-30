@@ -25,11 +25,15 @@ class BioRxivAdapter:
         self.source_id = source_id  # "biorxiv" or "medrxiv"
 
     def fetch(self, since: dt.datetime | None = None, limit: int = 50,
-              keywords: list[str] | None = None) -> list[RawItem]:
+              keywords: list[str] | None = None,
+              trusted_source: bool = False) -> list[RawItem]:
         """The /details endpoint returns a whole time window unfiltered, so
         items are topic-filtered here before they are returned for ingest.
         keywords=None/empty means no filtering (caller supplies the topic's
-        keywords; nothing topic-specific is built into this adapter)."""
+        keywords; nothing topic-specific is built into this adapter).
+        trusted_source=True skips the strict filter (see
+        ingestion.topic_filter): only for a source already topic-scoped.
+        """
         since = since or (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1))
         start = since.strftime("%Y-%m-%d")
         end = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
@@ -47,7 +51,8 @@ class BioRxivAdapter:
                 extra={"category": rec.get("category"), "version": rec.get("version")}))
         if keywords:
             from ingestion.topic_filter import filter_items_by_keywords
-            items = filter_items_by_keywords(items, keywords)
+            items = filter_items_by_keywords(items, keywords,
+                                             trusted_source=trusted_source)
         return items[:limit]
 
     def health_check(self) -> HealthResult:

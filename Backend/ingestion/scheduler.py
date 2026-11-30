@@ -19,15 +19,35 @@ TIER1_JOURNALS = ["Nature", "Science", "Cell", "Neuron", "Nature Neuroscience",
                   "Nature Methods", "Nature Reviews Neuroscience",
                   "Trends in Cognitive Sciences", "Nature Reviews Psychology", "Cell Reports"]
 
+# Feeds whose content is already topic-scoped, so the strict title/abstract
+# keyword filter must not be re-applied to them (see ingestion.topic_filter).
+# There is no dedicated NBER adapter: NBER Working Papers arrive through the
+# generic RSS adapter, so the NBER feed URLs are recognised here, at the
+# poll call site. www.nber.org/rss/new.xml 301-redirects to back.nber.org.
+NBER_RSS_URLS = frozenset({
+    "https://www.nber.org/rss/new.xml",
+    "https://back.nber.org/rss/new.xml",
+    "http://www.nber.org/rss/new.xml",
+    "http://back.nber.org/rss/new.xml",
+})
+TRUSTED_RSS_SOURCES = NBER_RSS_URLS
+
 
 def poll_sources(source_specs: list[dict], since: dt.datetime | None = None,
                  seen_dois: set[str] | None = None,
-                 keywords: list[str] | None = None) -> dict:
+                 keywords: list[str] | None = None,
+                 trusted_source: bool = False) -> dict:
     """source_specs: [{source_type, source_id, ...}]. Returns counts + new items.
 
     keywords (optional, generic): forwarded to adapters that support
-    pre-ingest topic filtering (bioRxiv/medRxiv bulk endpoints); empty means
-    no filtering. A spec may also carry its own "keywords" key.
+    pre-ingest topic filtering (bioRxiv/medRxiv bulk endpoints, RSS/Atom/
+    JSON feeds); empty means no filtering. A spec may also carry its own
+    "keywords" key.
+    trusted_source (optional, default False): skip the strict filter for
+    this run. A spec may also carry its own "trusted_source" key, which
+    wins over the run-level value; specs whose source_id is in
+    TRUSTED_RSS_SOURCES (e.g. the NBER feed) are trusted automatically.
+    Adapters that do not support topic filtering ignore the flag.
     """
     since = since or (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1))
     limiter = RateLimiter()
@@ -39,13 +59,21 @@ def poll_sources(source_specs: list[dict], since: dt.datetime | None = None,
             adapter = get_adapter(stype, sid, limiter=limiter) if stype == "crossref" \
                 else get_adapter(stype, sid)
             spec_keywords = spec.get("keywords", keywords)
+            spec_trusted = bool(spec.get("trusted_source", trusted_source))
+            if stype in ("rss", "atom", "json_feed") and sid in TRUSTED_RSS_SOURCES:
+                spec_trusted = True
             if stype in ("biorxiv", "medrxiv"):
-                items = adapter.fetch(since=since, keywords=spec_keywords)
+                items = adapter.fetch(since=since, keywords=spec_keywords,
+                                      trusted_source=spec_trusted)
+            elif stype in ("rss", "atom", "json_feed"):
+                items = adapter.fetch(since=since, keywords=spec_keywords,
+                                      trusted_source=spec_trusted)
             else:
                 items = adapter.fetch(since=since)
             new, dup = batch_dedup(items, seen_dois)
             report["sources"].append({"type": stype, "id": sid, "fetched": len(items),
-                                     "new": len(new), "duplicates": len(dup)})
+                                     "new": len(new), "duplicates": len(dup),
+                                     "trusted_source": spec_trusted})
             all_new.extend(new)
             report["duplicates"] += len(dup)
         except Exception as e:  # noqa: BLE001 - one bad source must not kill the run

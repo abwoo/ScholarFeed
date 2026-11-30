@@ -20,6 +20,11 @@ struct AddFeedView: View {
     @State private var isShowingThirdPartyAlert = false
     @State private var thirdPartyService: ThirdPartyService?
 
+    /// Prefilled from the Share Extension handoff (AppState.pendingSharedURL)
+    /// or empty for a manual open. Copied into `input` on appear, then the
+    /// pending value is cleared so the next open starts empty.
+    var initialInput: String = ""
+
     var body: some View {
         NavigationStack {
             Form {
@@ -50,6 +55,16 @@ struct AddFeedView: View {
             }
             .navigationTitle("Add Feed")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                // Share Extension handoff: prefill the shared URL/DOI and
+                // run detection immediately, so the user only has to tap
+                // "添加订阅". Clears the pending value afterwards.
+                if input.isEmpty, !initialInput.isEmpty {
+                    input = initialInput
+                    detection = FeedDetection.detect(input)
+                }
+                appState.clearPendingSharedURL()
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("取消") { dismiss() }

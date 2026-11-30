@@ -52,6 +52,7 @@ UNCATEGORIZED = "Uncategorized"
 _DATA_DIR = pathlib.Path(__file__).resolve().parent
 _DISCIPLINE_MAP_PATH = _DATA_DIR / "discipline_map.json"
 _EXAMPLE_CLUSTERS_PATH = _DATA_DIR / "example_clusters.json"
+_IRREGULAR_PLURALS_PATH = _DATA_DIR / "irregular_plurals.json"
 
 
 @dataclass(frozen=True)
@@ -82,6 +83,60 @@ def load_discipline_map(path: pathlib.Path | str | None = None) -> dict[str, str
     except FileNotFoundError:
         return {}
     return {str(k): str(v) for k, v in data.items() if k != "_note"}
+
+
+def load_irregular_plurals(path: pathlib.Path | str | None = None) -> dict[str, str]:
+    """Load the irregular singular -> plural map (JSON data, not code).
+
+    Only the pairs listed in irregular_plurals.json are covered;
+    regular plurals are handled by a general rule in _phrase_pattern.
+    """
+    p = pathlib.Path(path) if path else _IRREGULAR_PLURALS_PATH
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    return {str(k).lower(): str(v).lower()
+            for k, v in data.items() if k != "_note" and v}
+
+
+_IRREGULAR_SINGULAR_TO_PLURAL = load_irregular_plurals()
+_IRREGULAR_PLURAL_TO_SINGULAR = {v: k for k, v in _IRREGULAR_SINGULAR_TO_PLURAL.items()}
+
+
+def irregular_plural_pair(word: str) -> tuple[str, str] | None:
+    """(singular, plural) for `word` if it is an irregular noun, else None.
+
+    Works in both directions: "matrix" -> ("matrix", "matrices") and
+    "matrices" -> ("matrix", "matrices"). Shared with topic filtering
+    so every word-boundary matcher expands irregular plurals the same way.
+    """
+    w = (word or "").strip().lower()
+    if not w:
+        return None
+    if w in _IRREGULAR_SINGULAR_TO_PLURAL:
+        return (w, _IRREGULAR_SINGULAR_TO_PLURAL[w])
+    if w in _IRREGULAR_PLURAL_TO_SINGULAR:
+        return (_IRREGULAR_PLURAL_TO_SINGULAR[w], w)
+    return None
+
+
+def plural_pattern_fragment(word: str) -> str:
+    """Regex fragment matching `word` in singular and plural form.
+
+    Irregular nouns match either listed form; regular nouns match the
+    word with an optional trailing "s"; words already ending in "s"
+    match as-is.
+    """
+    pair = irregular_plural_pair(word)
+    if pair is not None:
+        return "(?:" + "|".join(re.escape(w) for w in pair) + ")"
+    w = _normalize(word)
+    if not w:
+        raise ValueError("empty keyword")
+    if w.endswith("s"):
+        return re.escape(w)
+    return re.escape(w) + r"s?"
 
 
 def load_example_clusters(path: pathlib.Path | str | None = None) -> list[ClusterDefinition]:
@@ -166,18 +221,17 @@ def _normalize(s: str) -> str:
 def _phrase_pattern(keyword: str) -> "re.Pattern[str]":
     """Regex matching `keyword` as a whole phrase, word boundaries both ends.
 
-    The last word also matches its regular plural ("neural network"
-    matches "neural networks", "foundation model" matches "foundation
-    models"). This is a general English-plural rule, not a discipline
-    list; irregular plurals ("matrix" -> "matrices") are not covered
-    and remain a known recall limitation.
+    The last word also matches its plural: regular plurals by a general
+    "-s" rule ("neural network" matches "neural networks"), irregular
+    plurals by the data file irregular_plurals.json ("random matrix"
+    matches "random matrices", and vice versa). This is a general
+    English-plural rule plus a data table, not a discipline list.
     """
     words = _normalize(keyword).split()
     if not words:
         raise ValueError("empty keyword")
-    parts = [re.escape(w) for w in words]
-    if not parts[-1].endswith("s"):
-        parts[-1] = parts[-1] + r"s?"
+    parts = [re.escape(w) for w in words[:-1]]
+    parts.append(plural_pattern_fragment(words[-1]))
     body = r"\s+".join(parts)
     return re.compile(rf"(?<!\w){body}(?!\w)")
 

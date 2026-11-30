@@ -8,13 +8,22 @@ from __future__ import annotations
 
 import datetime as dt
 
+from intelligence.relevance import rank_papers
+
 TOP_N_FULL = 3
 DIGEST_SIZE = (8, 12)
 
 
-def build_digest(papers: list[dict], date: dt.date, user_timezone: str = "Asia/Shanghai") -> dict:
-    """papers: normalised Paper dicts already sorted by relevance desc. Returns Digest fields."""
-    ranked = sorted(papers, key=lambda p: p.get("relevance_score", 0), reverse=True)
+def build_digest(papers: list[dict], date: dt.date, user_timezone: str = "Asia/Shanghai",
+                 now: dt.datetime | None = None) -> dict:
+    """papers: normalised Paper dicts already sorted by relevance desc. Returns Digest fields.
+
+    Ranking is relevance first, then effective date (see
+    intelligence.relevance.rank_papers): a paper with no published_date
+    is ranked by its ingest/fetch time, not demoted for missing a date.
+    `now` is the reference time for undated papers; defaults to the clock.
+    """
+    ranked = rank_papers(papers, now=now)
     selected = ranked[:DIGEST_SIZE[1]]
     top = selected[:TOP_N_FULL]
     lines = [f"# ScholarFeed 日报 — {date.isoformat()}（{user_timezone} 08:30）", ""]

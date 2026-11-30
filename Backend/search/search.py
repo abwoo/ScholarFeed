@@ -29,13 +29,60 @@ def build_fts_query(q: str) -> str:
     return " ".join(q.split()).strip()
 
 
+def _like_terms(q: str) -> list[str]:
+    """Split a query into LIKE terms, escaping %, _ and \\ so they match literally."""
+    terms = []
+    for raw in q.split():
+        t = raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        if t:
+            terms.append(t)
+    return terms
+
+
+def search_papers_like(db, q: str, limit: int = 20):
+    """Keyword search that works on any dialect (SQLite included): LIKE over
+    Paper title / abstract / author name. One term matching any field is a
+    hit; results are newest-first. Returns Paper ORM rows."""
+    from sqlalchemy import or_
+
+    from models import Paper, PaperAuthor
+
+    terms = _like_terms(q)
+    if not terms:
+        return []
+    clauses = []
+    for t in terms:
+        pat = f"%{t}%"
+        clauses.append(Paper.title.like(pat, escape="\\"))
+        clauses.append(Paper.abstract.like(pat, escape="\\"))
+        clauses.append(Paper.authors.any(PaperAuthor.name.like(pat, escape="\\")))
+    return (db.query(Paper).filter(or_(*clauses))
+            .order_by(Paper.published_date.desc().nullslast(),
+                      Paper.created_at.desc())
+            .limit(limit).all())
+
+
 def search_papers(db, q: str, limit: int = 20, mode: str = "fts"):
     """db: SQLAlchemy session/connection. mode 'fts' or 'semantic' (needs embedding)."""
     if mode == "semantic":
         raise NotImplementedError("semantic search needs a query embedding; "
                                   "pass embedding=... via search_papers_semantic()")
-    from sqlalchemy import text
-    return db.execute(text(FTS_SQL), {"q": build_fts_query(q), "limit": limit}).mappings().all()
+    dialect = None
+    get_bind = getattr(db, "get_bind", None)
+    if callable(get_bind):
+        try:
+            dialect = get_bind().dialect.name
+        except Exception:
+            dialect = None
+    if dialect == "postgresql":
+        from sqlalchemy import text
+        try:
+            return db.execute(text(FTS_SQL), {"q": build_fts_query(q), "limit": limit}).mappings().all()
+        except Exception:
+            # FTS unavailable (e.g. trigger/column missing): LIKE fallback.
+            return search_papers_like(db, q, limit=limit)
+    # SQLite (and any dialect without the FTS trigger): LIKE fallback.
+    return search_papers_like(db, q, limit=limit)
 
 
 def search_papers_semantic(db, embedding: list[float], limit: int = 20):

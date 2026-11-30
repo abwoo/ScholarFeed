@@ -41,3 +41,35 @@ def test_empty_keywords_means_no_filtering():
     assert filter_items_by_keywords(items, []) == items
     assert filter_items_by_keywords(items, None) == items
     assert matches_keywords(SURVIVAL, []) is True
+
+
+def test_trusted_source_skips_strict_filter():
+    # A paper from a source already topic-scoped (e.g. an NBER-style
+    # working-paper feed) has a short title with no keyword in it: the
+    # strict filter drops it, the trusted flag lets it through.
+    nber_style = RawItem(
+        title="The Effect of Fiscal Rules on Public Debt",
+        abstract="We estimate the response of debt to rule adoption.")
+    assert not matches_keywords(nber_style, KEYWORDS)
+    assert filter_items_by_keywords([nber_style], KEYWORDS) == []
+    assert matches_keywords(nber_style, KEYWORDS, trusted_source=True)
+    assert filter_items_by_keywords([nber_style], KEYWORDS,
+                                    trusted_source=True) == [nber_style]
+    # Default stays strict: unrelated items are still filtered.
+    assert filter_items_by_keywords([SURVIVAL, EEG_PAPER], KEYWORDS) == [EEG_PAPER]
+
+
+def test_irregular_plural_in_topic_filter():
+    # Same data table as classification: "matrix" matches "matrices"
+    # text and vice versa.
+    assert matches_keywords(RawItem(title="Random matrices and spectra"),
+                            ["random matrix"])
+    assert matches_keywords(RawItem(title="A random matrix approach"),
+                            ["random matrices"])
+    assert matches_keywords(RawItem(title="Testing a hypothesis"),
+                            ["hypotheses"])
+    assert matches_keywords(RawItem(title="Testing several hypotheses"),
+                            ["hypothesis"])
+    # Still a word-boundary match, not a substring.
+    assert not matches_keywords(RawItem(title="Pseudomatrices everywhere"),
+                                ["matrix"])

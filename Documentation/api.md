@@ -30,7 +30,7 @@ iOS 客户端按 `/api/v1` 契约编写，后端最初只挂裸路由。2026-11-
 
 - 数据库主键仍是整数（`papers.id`），不迁移、不改表。
 - `db_id` 字段始终返回整数主键，供服务端侧关联、调试使用。
-- `GET /papers/{paper_id}` 与 `GET /api/v1/papers/{paper_id}` 接受两种形式：DOI（先精确匹配；含 `/` 的 DOI 可直接放在路径里，路由用 `:path` 转换器）或纯数字数据库 id；都查不到时返回 `{"error": "not found"}`（200 状态码下的业务错误体，历史行为，暂不改）。
+- `GET /papers/{paper_id}` 与 `GET /api/v1/papers/{paper_id}` 接受两种形式：DOI（先精确匹配；含 `/` 的 DOI 可直接放在路径里，路由用 `:path` 转换器）或纯数字数据库 id；都查不到时返回 HTTP 404 `{"detail": "paper not found"}`（B 组 2026-11-30 由 200 + 业务错误体改为规范 404；iOS `fetchPaper(id:)` 把 404 映射为 `nil`，永不解出假论文）。
 - iOS `Paper.id: String`（DOI 优先、否则来源本地 id）与此规则一致，可直接解码。
 
 **字段命名：双发。** 每个 Paper 同时返回 snake_case（数据库列名）与 camelCase（iOS 键名），现有调用方不受影响，iOS 可直接解码：
@@ -77,17 +77,20 @@ iOS 客户端按 `/api/v1` 契约编写，后端最初只挂裸路由。2026-11-
 | 端点 | 状态 |
 |---|---|
 | `GET /api/v1/papers/?limit=&offset=` | 已通：按 `published_date` 倒序分页，空库返回 `[]` |
-| `GET /api/v1/feeds/` | 占位：返回 `{"feeds": [], "note": "…"}`，订阅源列表尚未从 `SubscriptionSource` 接线 |
-| `POST /api/v1/feeds/opml/import`（body 为 OPML 文本） | 已通：返回真实解析计数 `{categories, feeds, unique_urls, category_names, entries}` |
-| `GET /api/v1/feeds/opml/export` | 已通但目前导出空订阅（`export_opml([])`），待接数据库 |
-| `GET /api/v1/search/?q=&mode=&limit=` | **未接库**：只返回 `{query, mode, limit, fts_query, results: []}`，`results` 恒为空；FTS 查询串生成已实现（`search/search.py`） |
-| `GET /api/v1/subscriptions/?user_id=` | 已通但为**后端形状**：`[{id: int, name, kind, enabled, sources: [{type, id}]}]`，与 iOS `Subscription`（UUID id、feedURL 等）**不匹配**，二期需做映射层或 DTO |
+| `GET /api/v1/papers/{id}` | 查不到时 HTTP 404（见 §2）；查到返回 §2 形状 |
+| `GET /api/v1/papers/{id}/summary` | 已通（B 组 2026-11-30）：抽取式摘要，只复用摘要原句，不调 LLM，无摘要时 `has_abstract: false`、各字段为空；查不到的论文 404 |
+| `GET /api/v1/feeds/` | 已接库（A 组 2026-11-30）：返回用户真实的 `SubscriptionSource` 列表，空库才返回 `[]` |
+| `POST /api/v1/feeds/opml/import`（body 为 OPML 文本） | 已接库（D 组 2026-11-30）：解析并持久化为 `Subscription` + `SubscriptionSource`，返回真实解析计数 + `imported` / `skipped_existing`（按 feed URL 对该用户去重） |
+| `GET /api/v1/feeds/opml/export` | 已接库（A 组 2026-11-30）：导出用户真实订阅的 OPML，空库才导出空文档 |
+| `GET /api/v1/search/?q=&mode=&limit=` | 已接库（A 组 2026-11-30）：`mode=fts` 走 Postgres FTS（SQLite 下 LIKE 回退），返回真实结果；`mode=semantic` 明确返回 `semantic_available: false`、不编结果（无 embedding 提供方） |
+| `GET /api/v1/subscriptions/?user_id=` | 已通且为 **iOS 形状**（B 组 2026-11-30）：`id` 为稳定 UUID 字符串（`uuid5("scholarfeed:subscription:<db id>")`，同一订阅恒为同一 UUID），另有 `db_id`（整数主键）、`title`、`feedURL`、`sourceType`、`category`；未知 `sourceType` 不编造，缺 `feedURL` 时为 null |
 | `POST /api/v1/subscriptions/?name=&kind=&user_id=` | 已通：建订阅并返回 `{id, name, kind}` |
 | `GET /api/v1/health` | 已通：`{"status": "ok", "service": "scholarfeed-api"}` |
-| `GET /api/v1/health/feeds` | 占位：`{"feeds": [], "note": "…"}`，由定时健康检查填充 |
+| `GET /api/v1/health/feeds` | 已接库（A 组 2026-11-30）：返回持久化的 `FeedHealth` 行；尚无检查记录时返回空列表 |
 
-## 5. 联调验证记录（2026-11-30，本机 Linux，SQLite TestClient）
+## 5. 联调验证记录（2026-11-30，本机 Linux，SQLite TestClient；D 组收尾重跑）
 
+- 全量测试：`./run_tests.sh` **133 passed**（Backend 106 + EmailWorker 27），含 A 组接线回归（`test_wiring.py`：feeds / OPML 导出 / health / search / 日报持久化）、B 组契约回归（`test_b_group_contract.py`：UUID 映射、404、摘要端点）、C 组排序回归（`test_trusted_source_ranking.py`）与 D 组新增（`test_db_init.py`：首次 DB 请求建表；OPML 导入持久化 + 二次导入跳过）。
 - 应用可真实启动：`from api.main import app` + `TestClient`，`GET /`、`GET /health` 200。
-- 契约回归：插 1 篇 Paper（DOI `10.1234/test.5678`）+ 1 篇 Digest 后，`/api/v1/papers/` 200 且 `id` 为字符串 DOI；按 DOI（含 `/`，未编码）200、按数据库 id `1` 200、不存在的 id 返回 `{"error": "not found"}`；`/api/v1/digests/today` 200，`papers` 长度 1，`deep_dive_paper_ids` 为 `["10.1234/test.5678"]`，`date` 为 `2026-11-30`；裸路由 `/papers/`、`/digests/1` 仍 200；`/api/v1/papers/` 出现在 `/openapi.json` 路径表中。
-- 未验证：Postgres 下的真实启动（本机无 docker）、uvicorn 独立进程启动、真实网络下的适配器调用。
+- 契约回归：插 1 篇 Paper（DOI `10.1234/test.5678`）+ 1 篇 Digest 后，`/api/v1/papers/` 200 且 `id` 为字符串 DOI；按 DOI（含 `/`，未编码）200、按数据库 id `1` 200、不存在的 id 返回 **HTTP 404**；`/api/v1/digests/today` 200，`papers` 长度 1，`deep_dive_paper_ids` 为 `["10.1234/test.5678"]`，`date` 为 `2026-11-30`；裸路由 `/papers/`、`/digests/1` 仍 200；`/api/v1/papers/` 出现在 `/openapi.json` 路径表中。
+- 未验证：Postgres 下的真实启动（本机无 docker）、uvicorn 独立进程启动、真实网络下的适配器调用；建表懒加载（`api/deps.py`）只在 SQLite 上测过，未在 Postgres 上跑过。

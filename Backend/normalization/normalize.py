@@ -12,10 +12,17 @@ from adapters.base import RawItem
 from ingestion.dedup_preprocess import clean_arxiv_id, clean_doi
 
 WS = re.compile(r"\s+")
+# Feed titles that carry an author suffix, e.g. NBER RSS titles of the form
+# "Some Working Paper Title -- by Jane Doe". The suffix is feed metadata,
+# not part of the title, and is stripped (only when it follows " -- " /
+# an em/en dash and starts with "by " plus at least two words — a single
+# word after "by" may be part of the title itself, e.g. "-- by Design").
+_AUTHOR_SUFFIX_RE = re.compile(r"\s+(?:--|—|–)\s+by\s+\S+(?:\s+\S+)+$", re.IGNORECASE)
 
 
 def clean_title(title: str) -> str:
-    return WS.sub(" ", (title or "").strip())
+    title = WS.sub(" ", (title or "").strip())
+    return _AUTHOR_SUFFIX_RE.sub("", title).strip()
 
 
 def clean_authors(authors: list[str]) -> list[str]:

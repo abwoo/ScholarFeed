@@ -12,6 +12,13 @@ struct ScholarFeedApp: App {
             ContentView()
                 .environment(appState)
                 .modelContainer(for: [StoredPaper.self, StoredSubscription.self, StoredHighlight.self])
+                .onAppear {
+                    // Share Extension handoff: the extension writes
+                    // `pendingSharedURL` into the App Group; the main app
+                    // must read it at launch (see AppState.consumePendingSharedURL).
+                    // Also covers a warm relaunch, not only cold start.
+                    appState.consumePendingSharedURL()
+                }
         }
     }
 }

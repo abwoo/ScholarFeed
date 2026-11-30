@@ -30,7 +30,9 @@ struct ReaderView: View {
     @State private var translatedAbstract: String?
     @State private var translationError: String?
     @State private var isTranslating = false
-    @State private var aiSummaryBasis: AISummaryProvenanceLabel.Basis = .abstractOnly
+    @State private var paperSummary: PaperSummary?
+    @State private var isLoadingSummary = false
+    @State private var summaryError: String?
 
     private var highlights: [Highlight] {
         storedHighlights.filter { $0.paperID == paper.id }.map { $0.toHighlight() }
@@ -75,6 +77,7 @@ struct ReaderView: View {
                 Text(downloadMessage ?? "")
             }
             .onAppear { appState.recordRead(paper) }
+            .task { await loadSummary() }
         }
     }
 
@@ -141,18 +144,64 @@ struct ReaderView: View {
         }
     }
 
+    // Extractive summary from GET /api/v1/papers/{id}/summary (B group,
+    // 2026-11-30): abstract-only, sentences copied from the abstract, no
+    // external LLM, nothing invented. Any failure -- backend unconfigured,
+    // paper not found (404), no abstract -- shows "摘要暂不可用" and
+    // nothing else. The basis picker is gone on purpose: the endpoint is
+    // abstract-only, so offering "基于全文" would be a lie.
     private var aiSummarySection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("AI 摘要").font(.headline)
-            AISummaryProvenanceLabel(basis: aiSummaryBasis)
-            Picker("摘要依据", selection: $aiSummaryBasis) {
-                Text("基于摘要").tag(AISummaryProvenanceLabel.Basis.abstractOnly)
-                Text("基于全文").tag(AISummaryProvenanceLabel.Basis.fullText)
+            AISummaryProvenanceLabel(basis: .abstractOnly)
+            if isLoadingSummary {
+                ProgressView("正在生成摘要…")
+                    .font(.caption)
+            } else if let summary = paperSummary {
+                summaryRow(label: "研究问题", text: summary.researchQuestion)
+                summaryRow(label: "方法", text: summary.method)
+                summaryRow(label: "结果", text: summary.result)
+                summaryRow(label: "局限", text: summary.limitations)
+                Text("抽取式摘要，仅复用摘要中的原句，未读全文，不调用外部模型。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if let summaryError {
+                Text(summaryError).font(.caption).foregroundStyle(.secondary)
             }
-            .pickerStyle(.segmented)
-            Text("AI 摘要由后端生成。本机未配置后端时不显示任何摘要，不编造内容；选择“基于全文”仅在已下载全文时可用。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func summaryRow(label: String, text: String) -> some View {
+        if !text.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label).font(.subheadline.weight(.semibold))
+                Text(text).font(.body)
+            }
+        }
+    }
+
+    private func loadSummary() async {
+        guard !appState.backendBaseURL.isEmpty else {
+            summaryError = "摘要暂不可用"
+            return
+        }
+        let client = APIClient(baseURLString: appState.backendBaseURL)
+        guard client.isConfigured else {
+            summaryError = "摘要暂不可用"
+            return
+        }
+        isLoadingSummary = true
+        defer { isLoadingSummary = false }
+        do {
+            if let summary = try await client.fetchPaperSummary(id: paper.id),
+               summary.hasAbstract, !summary.isEmpty {
+                paperSummary = summary
+            } else {
+                summaryError = "摘要暂不可用"
+            }
+        } catch {
+            summaryError = "摘要暂不可用"
         }
     }
 

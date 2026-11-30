@@ -126,6 +126,64 @@ def test_plural_forms_match():
         "A survey of EEG foundation models", None, clusters=clusters)
 
 
+def test_irregular_plurals_match_both_directions():
+    # Irregular plurals come from the data file irregular_plurals.json,
+    # not from code: a singular keyword matches plural text and a
+    # plural keyword matches singular text.
+    clusters = [{"name": "mathematics", "keywords": ["random matrix"]}]
+    assert "mathematics" in classify(
+        "Random matrices and their spectra", None, clusters=clusters)
+    assert "mathematics" in classify(
+        "A random matrix approach to spectra", None, clusters=clusters)
+    clusters_plural = [{"name": "mathematics", "keywords": ["random matrices"]}]
+    assert "mathematics" in classify(
+        "A random matrix approach to spectra", None, clusters=clusters_plural)
+    assert "mathematics" in classify(
+        "Random matrices and their spectra", None, clusters=clusters_plural)
+
+
+def test_irregular_plurals_cover_listed_pairs():
+    # Every pair actually written into irregular_plurals.json must work
+    # in both directions; pairs not in the file are out of scope here.
+    from intelligence.classification import load_irregular_plurals
+    table = load_irregular_plurals()
+    assert table["matrix"] == "matrices"
+    assert table["analysis"] == "analyses"
+    assert table["datum"] == "data"
+    cases = [
+        ("hypothesis", "hypotheses"),
+        ("criterion", "criteria"),
+        ("phenomenon", "phenomena"),
+        ("thesis", "theses"),
+        ("index", "indices"),
+        ("appendix", "appendices"),
+        ("nucleus", "nuclei"),
+        ("vertex", "vertices"),
+        ("axis", "axes"),
+        ("basis", "bases"),
+        ("crisis", "crises"),
+        ("diagnosis", "diagnoses"),
+    ]
+    for singular, plural in cases:
+        assert table[singular] == plural, singular
+        clusters = [{"name": "test_cluster", "keywords": [singular]}]
+        assert "test_cluster" in classify(
+            f"A study of {plural} in the sample", None, clusters=clusters), singular
+        assert "test_cluster" in classify(
+            f"A study of the {singular} in the sample", None, clusters=clusters), singular
+        clusters_plural = [{"name": "test_cluster", "keywords": [plural]}]
+        assert "test_cluster" in classify(
+            f"A study of the {singular} in the sample", None,
+            clusters=clusters_plural), plural
+
+
+def test_irregular_plural_still_needs_word_boundaries():
+    # "matrices" must not match inside a longer token.
+    clusters = [{"name": "mathematics", "keywords": ["matrix"]}]
+    assert classify("Pseudomatrices in disguise", None,
+                    clusters=clusters) == [UNCATEGORIZED]
+
+
 def test_word_boundary_not_substring():
     clusters = [{"name": "neuroscience_example", "keywords": ["eeg"]}]
     assert "neuroscience_example" in classify("EEG decoding study", None,

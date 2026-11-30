@@ -29,7 +29,7 @@ struct ContentView: View {
             get: { appState.isShowingAddFeed },
             set: { appState.isShowingAddFeed = $0 }
         )) {
-            AddFeedView()
+            AddFeedView(initialInput: appState.pendingSharedURL ?? "")
         }
         .sheet(item: Binding(
             get: { appState.selectedPaper },

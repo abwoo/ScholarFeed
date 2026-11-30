@@ -260,3 +260,33 @@ struct DailyDigest: Identifiable, Codable, Hashable, Sendable {
         papers.filter { !deepDivePaperIDs.contains($0.id) }
     }
 }
+
+// MARK: - Extractive paper summary (backend, abstract-only)
+//
+// Returned by GET /api/v1/papers/{id}/summary. Every field is a sentence
+// copied from the paper's abstract by the backend -- nothing is invented.
+// When the paper has no abstract, hasAbstract is false and all four
+// content fields are empty strings; the Reader shows "摘要暂不可用".
+struct PaperSummary: Codable, Hashable, Sendable {
+    var paperID: String
+    var basis: String               // "abstract" (full text is never used here)
+    var hasAbstract: Bool
+    var researchQuestion: String
+    var method: String
+    var result: String
+    var limitations: String
+    var text: String                // rendered template text, may be empty
+
+    enum CodingKeys: String, CodingKey {
+        case paperID = "paper_id"
+        case basis
+        case hasAbstract = "has_abstract"
+        case researchQuestion = "research_question"
+        case method, result, limitations, text
+    }
+
+    /// True when the backend actually extracted at least one sentence.
+    var isEmpty: Bool {
+        researchQuestion.isEmpty && method.isEmpty && result.isEmpty && limitations.isEmpty
+    }
+}

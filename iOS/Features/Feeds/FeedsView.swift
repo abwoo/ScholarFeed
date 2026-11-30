@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftData
 import UniformTypeIdentifiers
 
 /// Feeds: subscriptions grouped by Collection, filterable by source type,
@@ -7,6 +8,7 @@ import UniformTypeIdentifiers
 /// imported from their own OPML file; the app ships with no subscriptions.
 struct FeedsView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.modelContext) private var modelContext
     @State private var selectedType: SourceType? = nil
     @State private var isImporting = false
     @State private var isExporting = false
@@ -114,6 +116,12 @@ struct FeedsView: View {
                 let (collections, subscriptions) = OPMLParser.subscriptions(from: feeds)
                 appState.collections = collections
                 appState.subscriptions = subscriptions
+                // Persist, not just in-memory: without this the import
+                // vanished on the next launch. Store.upsertSubscriptions
+                // is the single persistence path (SwiftData, see
+                // Persistence/Store.swift); collections stay in-memory
+                // only -- there is no StoredCollection model yet.
+                Store.upsertSubscriptions(subscriptions, in: modelContext)
                 importMessage = "已导入 \(feeds.count) 个订阅，\(collections.count) 个分组。"
             } catch {
                 importMessage = "导入失败：\(error.localizedDescription)"

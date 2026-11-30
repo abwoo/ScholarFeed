@@ -1,7 +1,7 @@
 from adapters.base import RawItem
 from intelligence.classification import classify
 from intelligence.relevance import score_paper
-from normalization.normalize import normalize
+from normalization.normalize import clean_title, normalize
 
 KWS = [{"keyword": "EEG decoding", "cluster": "neuroscience", "weight": 1.0},
        {"keyword": "sleep stage", "cluster": "clinical", "weight": 1.0}]
@@ -32,3 +32,20 @@ def test_classify_clusters():
     example = load_example_clusters()
     assert "neuroscience" in classify(
         "EEG decoding for BCI", None, clusters=example)
+
+
+def test_clean_title_strips_author_suffix():
+    # NBER RSS titles carry " -- by Author Name" as feed metadata, not
+    # as part of the title; normalisation strips the suffix.
+    assert clean_title("Spurious Information in Large Markets -- by Jane Doe") == \
+        "Spurious Information in Large Markets"
+    assert clean_title("The Effect of Fiscal Rules on Public Debt — by John Smith") == \
+        "The Effect of Fiscal Rules on Public Debt"
+    assert clean_title("A Title -- by A. B. Smith and C. D. Jones") == "A Title"
+    # Not an author suffix: no "by", or nothing after "by" — leave alone.
+    assert clean_title("Growth -- by Design") == "Growth -- by Design"
+    assert clean_title("A Study -- Part II") == "A Study -- Part II"
+    assert clean_title("Plain Title") == "Plain Title"
+    # End-to-end through normalize().
+    p = normalize(RawItem(title="Some Working Paper -- by Jane Doe"))
+    assert p["title"] == "Some Working Paper"
