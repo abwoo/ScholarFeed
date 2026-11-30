@@ -3,24 +3,29 @@
 WARNING: shared-IP daily quota is unstable — DO NOT use as primary
 source. Use only for metadata enrichment (see enrichment/enrich.py) with graceful
 degradation when the quota is exhausted.
+
+Rate-limit behaviour (verified 2026-11-30 on this shared IP): anonymous calls
+429 immediately. `_get_json` retries 429 with exponential backoff (2/4/8 s,
+Retry-After wins) and then raises `RateLimitedError` — a clear, catchable
+signal, never a bare crash. `mailto` is only sent when the deployer
+configures an `email` (the project has no public contact mailbox, so none
+is baked in); a mailto puts the caller in OpenAlex's polite pool.
 """
 from __future__ import annotations
 
 import datetime as dt
-import json
+import urllib.error
 import urllib.parse
-import urllib.request
 
-from adapters.base import HealthResult, RawItem
+from adapters.base import (USER_AGENT, HealthResult, RawItem, RateLimitedError,
+                           fetch_json_with_backoff)
 from adapters.registry import register
 
 BASE = "https://api.openalex.org/works"
 
 
 def _get_json(url: str) -> dict:
-    req = urllib.request.Request(url, headers={"User-Agent": "ScholarFeed/0.1"})
-    with urllib.request.urlopen(req, timeout=30) as res:
-        return json.loads(res.read())
+    return fetch_json_with_backoff(url, {"User-Agent": USER_AGENT}, source="openalex")
 
 
 @register("openalex")
@@ -59,6 +64,12 @@ class OpenAlexAdapter:
         try:
             _get_json(f"{BASE}?per-page=1")
             return HealthResult(source_id=self.source_id, ok=True, http_status=200, status="ok")
+        except RateLimitedError as e:
+            return HealthResult(source_id=self.source_id, ok=False, http_status=429,
+                                status="rate_limited", detail=str(e))
+        except urllib.error.HTTPError as e:
+            return HealthResult(source_id=self.source_id, ok=False, http_status=e.code,
+                                status="rate_limited" if e.code == 429 else "error", detail=str(e))
         except Exception as e:  # noqa: BLE001
             return HealthResult(source_id=self.source_id, ok=False, status="error", detail=str(e))
 

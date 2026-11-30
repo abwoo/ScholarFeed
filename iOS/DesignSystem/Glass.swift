@@ -44,17 +44,14 @@ struct SampleDataBanner: View {
     }
 }
 
-/// AI-summary provenance label: "based on abstract" vs "based on full text".
-/// The Reader always shows one of these; it never presents an abstract-only
-/// summary as if it came from the full text.
+/// AI-summary provenance label: the extractive summary is always based on
+/// the abstract only (see GET /papers/{id}/summary); the label says so and
+/// never presents an abstract-only summary as if it came from the full text.
 struct AISummaryProvenanceLabel: View {
-    enum Basis { case abstractOnly, fullText }
-    var basis: Basis
-
     var body: some View {
         Label(
-            basis == .fullText ? "AI 摘要 · 基于全文" : "AI 摘要 · 基于摘要",
-            systemImage: basis == .fullText ? "doc.text" : "doc.plaintext"
+            "AI 摘要 · 基于摘要",
+            systemImage: "doc.plaintext"
         )
         .font(.caption)
         .foregroundStyle(.secondary)

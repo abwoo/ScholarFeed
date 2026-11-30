@@ -93,7 +93,10 @@ struct AddFeedView: View {
                 Text("识别为 \(format) 订阅源").font(.headline)
                 Text(url.absoluteString).font(.caption).foregroundStyle(.secondary)
                 Button("添加订阅") {
-                    appState.subscriptions.append(Subscription(title: url.host ?? url.absoluteString, feedURL: url, sourceType: .rss))
+                    // Stable id from the feed URL (same uuid5 as the
+                    // backend), so adding the same feed twice dedups
+                    // instead of creating a second subscription.
+                    appState.subscriptions.append(Subscription(id: Subscription.uuid(forFeedURL: url), title: url.host ?? url.absoluteString, feedURL: url, sourceType: .rss))
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)

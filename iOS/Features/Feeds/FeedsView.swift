@@ -114,15 +114,19 @@ struct FeedsView: View {
                 let data = try Data(contentsOf: url)
                 let feeds = try OPMLParser.parse(data)
                 let (collections, subscriptions) = OPMLParser.subscriptions(from: feeds)
-                appState.collections = collections
-                appState.subscriptions = subscriptions
-                // Persist, not just in-memory: without this the import
-                // vanished on the next launch. Store.upsertSubscriptions
-                // is the single persistence path (SwiftData, see
-                // Persistence/Store.swift); collections stay in-memory
-                // only -- there is no StoredCollection model yet.
+                // Merge, don't replace: re-importing the same file must be
+                // a no-op (stable ids dedup on both sides), and importing
+                // a second file must keep the first file's groups.
+                // Persist both halves: subscriptions were already stored
+                // via Store.upsertSubscriptions, but collections lived
+                // in-memory only until StoredCollection landed (2026-11-30).
+                let newCollections = collections.filter { c in !appState.collections.contains(where: { $0.id == c.id }) }
+                let newSubscriptions = subscriptions.filter { s in !appState.subscriptions.contains(where: { $0.id == s.id }) }
+                appState.collections += newCollections
+                appState.subscriptions += newSubscriptions
+                Store.upsertCollections(collections, in: modelContext)
                 Store.upsertSubscriptions(subscriptions, in: modelContext)
-                importMessage = "已导入 \(feeds.count) 个订阅，\(collections.count) 个分组。"
+                importMessage = "已导入 \(newSubscriptions.count) 个订阅，\(newCollections.count) 个分组。"
             } catch {
                 importMessage = "导入失败：\(error.localizedDescription)"
             }

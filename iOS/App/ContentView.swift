@@ -5,6 +5,7 @@ import SwiftUI
 /// to keep the tab bar to four items.
 struct ContentView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.modelContext) private var modelContext
 
     var body: some View {
         TabView(selection: Binding(
@@ -25,6 +26,12 @@ struct ContentView: View {
             }
         }
         .tint(.primary)
+        .onAppear {
+            // Restore the persisted library (OPML import) on launch, so
+            // imported groups and subscriptions survive restarts. No-op
+            // when nothing was ever imported.
+            appState.restorePersistedLibrary(in: modelContext)
+        }
         .sheet(isPresented: Binding(
             get: { appState.isShowingAddFeed },
             set: { appState.isShowingAddFeed = $0 }

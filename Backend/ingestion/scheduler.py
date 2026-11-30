@@ -36,7 +36,8 @@ TRUSTED_RSS_SOURCES = NBER_RSS_URLS
 def poll_sources(source_specs: list[dict], since: dt.datetime | None = None,
                  seen_dois: set[str] | None = None,
                  keywords: list[str] | None = None,
-                 trusted_source: bool = False) -> dict:
+                 trusted_source: bool = False,
+                 db=None, enrich: bool = True, max_enrich: int = 8) -> dict:
     """source_specs: [{source_type, source_id, ...}]. Returns counts + new items.
 
     keywords (optional, generic): forwarded to adapters that support
@@ -48,6 +49,13 @@ def poll_sources(source_specs: list[dict], since: dt.datetime | None = None,
     wins over the run-level value; specs whose source_id is in
     TRUSTED_RSS_SOURCES (e.g. the NBER feed) are trusted automatically.
     Adapters that do not support topic filtering ignore the flag.
+    db (optional): a SQLAlchemy session. When given, the new items are
+    written to the library via ingestion.writer.ingest_items (normalize
+    -> one best-effort enrich per paper -> store); the counts land in
+    report["ingest"]. When None (default) polling stays read-only and
+    returns the items, as before. Ingest failure never fails the poll:
+    it is recorded in report["ingest"] and the fetched items are still
+    returned.
     """
     since = since or (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1))
     limiter = RateLimiter()
@@ -80,4 +88,12 @@ def poll_sources(source_specs: list[dict], since: dt.datetime | None = None,
             report["sources"].append({"type": stype, "id": sid, "error": str(e)})
     report["new"] = len(all_new)
     report["items"] = all_new
+    if db is not None and all_new:
+        try:
+            from ingestion.writer import ingest_items
+            report["ingest"] = ingest_items(db, all_new, enrich=enrich,
+                                            max_enrich=max_enrich)
+        except Exception as e:  # noqa: BLE001 - ingest failure never fails the poll
+            report["ingest"] = {"stored": 0, "duplicates": 0, "skipped": len(all_new),
+                                "enriched": 0, "persisted": False, "error": str(e)}
     return report

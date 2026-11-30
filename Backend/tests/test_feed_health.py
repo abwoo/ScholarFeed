@@ -41,6 +41,7 @@ def test_healthy_feed_reports_ok():
         assert r.ok is True and r.status == "ok" and r.items == 1 and r.http_status == 200
     finally:
         srv.shutdown()
+        srv.server_close()
 
 
 def test_404_reports_error_with_status():
@@ -50,6 +51,7 @@ def test_404_reports_error_with_status():
         assert r.ok is False and r.http_status == 404
     finally:
         srv.shutdown()
+        srv.server_close()
 
 
 def test_non_xml_reports_not_xml():
@@ -59,3 +61,4 @@ def test_non_xml_reports_not_xml():
         assert r.ok is False and r.status == "not_xml"
     finally:
         srv.shutdown()
+        srv.server_close()

@@ -1,9 +1,10 @@
 """SQLAlchemy models. Paper is the core entity; RSS / email / APIs are only discovery paths.
 
-Covers: User, Subscription, SubscriptionSource, Collection, Paper, PaperVersion,
-PaperAuthor, Journal, PaperIdentifier, PaperSource, Citation, FeedItem, EmailMessage,
-IngestionEvent, SyncState, FeedHealth, ReadingState, Bookmark, Annotation, PDFAsset,
-ResearchInterest, FilterRule, NotificationRule, Digest.
+Covers: User, Subscription, SubscriptionSource, StoredCollection, Collection,
+Paper, PaperVersion, PaperAuthor, Journal, PaperIdentifier, PaperSource,
+Citation, FeedItem, EmailMessage, IngestionEvent, SyncState, FeedHealth,
+ReadingState, Bookmark, Annotation, PDFAsset, ResearchInterest, FilterRule,
+NotificationRule, Digest.
 """
 from __future__ import annotations
 
@@ -89,6 +90,7 @@ class Paper(Base, TimestampMixin):
     pdf_url: Mapped[str | None] = mapped_column(String(1000))
     keywords: Mapped[list | None] = mapped_column(JSON)  # matched keyword hits
     relevance_score: Mapped[float | None] = mapped_column(Float)
+    enriched_from: Mapped[str | None] = mapped_column(String(32))  # crossref | openalex | None: which source filled missing fields at ingest (see enrichment/enrich.py); None means never enriched
     embedding: Mapped[list | None] = mapped_column(JSON)  # pgvector column in prod (VECTOR type via init.sql); JSON fallback for sqlite tests
     search_vector: Mapped[str | None] = mapped_column(Text)  # Postgres FTS tsvector maintained by trigger in init.sql
     journal: Mapped["Journal | None"] = relationship()
@@ -182,6 +184,28 @@ class Collection(Base, TimestampMixin):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     parent_id: Mapped[int | None] = mapped_column(ForeignKey("collections.id"))
+
+
+class StoredCollection(Base, TimestampMixin):
+    """A persisted OPML grouping (one outline category), so groups survive
+    restarts instead of living only in memory.
+
+    Identity is the category name per user (UniqueConstraint below): a
+    re-import upserts instead of duplicating. ``uuid`` is the stable
+    handle exposed by the API — uuid5 (namespace URL,
+    ``scholarfeed:collection:<name>``), the same derivation the iOS
+    client uses for its local Collection ids, so both sides agree without
+    a round-trip. Feeds link to a group by the ``category`` string on
+    SubscriptionSource, not by a foreign key, so groups created before
+    this table existed still resolve (see GET /feeds/collections).
+    """
+    __tablename__ = "stored_collections"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    uuid: Mapped[str] = mapped_column(String(36), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    __table_args__ = (UniqueConstraint("user_id", "name"),)
 
 
 class FeedItem(Base, TimestampMixin):

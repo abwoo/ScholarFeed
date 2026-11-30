@@ -53,6 +53,17 @@ def is_duplicate(candidate: dict, existing: dict,
     for key in ("doi", "pmid", "arxiv_id"):
         if candidate.get(key) and existing.get(key) and candidate[key] != existing[key]:
             return False, ""
+    # Preprint vs published version of the same work: one side carries only
+    # an arXiv ID (no DOI/PMID), the other only a DOI/PMID (no arXiv ID).
+    # These are linked via PaperVersion (link_versions), never merged —
+    # without this guard a near-identical title + same year + shared
+    # authors would collapse the preprint into the published record below.
+    cand_preprint_only = bool(candidate.get("arxiv_id")) and not candidate.get("doi") and not candidate.get("pmid")
+    ex_preprint_only = bool(existing.get("arxiv_id")) and not existing.get("doi") and not existing.get("pmid")
+    cand_published_only = bool(candidate.get("doi") or candidate.get("pmid")) and not candidate.get("arxiv_id")
+    ex_published_only = bool(existing.get("doi") or existing.get("pmid")) and not existing.get("arxiv_id")
+    if (cand_preprint_only and ex_published_only) or (ex_preprint_only and cand_published_only):
+        return False, "preprint/published version pair — link, do not merge"
     sim = title_similarity(candidate.get("title", ""), existing.get("title", ""))
     same_year = (candidate.get("published_date") and existing.get("published_date")
                  and candidate["published_date"].year == existing["published_date"].year)

@@ -61,6 +61,67 @@ final class OPMLParserTests: XCTestCase {
     }
 }
 
+final class StableIDTests: XCTestCase {
+    /// Cross-checked against Python `uuid.uuid5(uuid.NAMESPACE_URL, name)`
+    /// (Backend/tests/test_enrich_writer_collections.py): the same name
+    /// string must give the same UUID on both sides, or backend/iOS
+    /// dedup silently diverges.
+
+    func testSubscriptionUUIDMatchesBackendVector() {
+        let url = URL(string: "https://www.nature.com/nature.rss")!
+        XCTAssertEqual(Subscription.uuid(forFeedURL: url),
+                       UUID(uuidString: "4befaf75-ee38-54b9-bc17-c12fbac784d1"))
+        XCTAssertEqual(Subscription.uuid(forFeedURL: URL(string: "https://a.example/feed.xml")!),
+                       UUID(uuidString: "043f4bf8-0010-5b1b-8629-6ffe99d1bed7"))
+    }
+
+    func testSubscriptionUUIDNormalisesSchemeAndHost() {
+        let lower = Subscription.uuid(forFeedURL: URL(string: "https://www.nature.com/nature.rss")!)
+        let upper = Subscription.uuid(forFeedURL: URL(string: "HTTPS://WWW.NATURE.COM/nature.rss")!)
+        XCTAssertEqual(lower, upper)
+    }
+
+    func testSubscriptionUUIDDiffersPerURL() {
+        let a = Subscription.uuid(forFeedURL: URL(string: "https://a.example/feed.xml")!)
+        let b = Subscription.uuid(forFeedURL: URL(string: "https://b.example/rss")!)
+        XCTAssertNotEqual(a, b)
+    }
+
+    func testCollectionUUIDMatchesBackendVector() {
+        XCTAssertEqual(Collection.uuid(forName: "EEG"),
+                       UUID(uuidString: "f7bdfd9f-3abd-5148-b32c-27d2f7c541c8"))
+        XCTAssertEqual(Collection.uuid(forName: "AI"),
+                       UUID(uuidString: "1725b462-39a6-548e-bc20-f74f6eedc64a"))
+    }
+
+    func testOPMLReimportYieldsSameIDs() throws {
+        let opml = """
+        <?xml version="1.0"?><opml version="2.0"><body>
+        <outline text="EEG"><outline text="A" type="rss" xmlUrl="https://a.example/feed.xml"/></outline>
+        <outline text="AI"><outline text="B" type="rss" xmlUrl="https://b.example/rss"/></outline>
+        </body></opml>
+        """
+        let feeds = try OPMLParser.parse(Data(opml.utf8))
+        let first = OPMLParser.subscriptions(from: feeds)
+        let second = OPMLParser.subscriptions(from: feeds)
+        XCTAssertEqual(first.collections.map(\.id), second.collections.map(\.id))
+        XCTAssertEqual(first.subscriptions.map(\.id), second.subscriptions.map(\.id))
+        // The subscription id is the URL-stable one, not a fresh random UUID.
+        XCTAssertEqual(first.subscriptions[0].id,
+                       UUID(uuidString: "043f4bf8-0010-5b1b-8629-6ffe99d1bed7"))
+    }
+
+    func testDuplicateURLInOneFileIsKeptOnce() {
+        let feeds = [
+            OPMLParser.ImportedFeed(title: "A", feedURL: URL(string: "https://a.example/feed.xml")!, websiteURL: nil, category: "EEG"),
+            OPMLParser.ImportedFeed(title: "A again", feedURL: URL(string: "https://a.example/feed.xml")!, websiteURL: nil, category: "AI"),
+        ]
+        let (collections, subscriptions) = OPMLParser.subscriptions(from: feeds)
+        XCTAssertEqual(subscriptions.count, 1)
+        XCTAssertEqual(subscriptions[0].collectionID, collections.first(where: { $0.name == "EEG" })?.id)
+    }
+}
+
 final class DeduplicationTests: XCTestCase {
 
     private func paper(id: String, doi: String? = nil, arxivId: String? = nil, title: String = "T") -> Paper {

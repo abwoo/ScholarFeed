@@ -101,6 +101,23 @@ final class StoredSubscription {
 }
 
 @Model
+final class StoredCollection {
+    @Attribute(.unique) var id: UUID
+    var name: String
+    var sortOrder: Int
+
+    init(collection: Collection) {
+        self.id = collection.id
+        self.name = collection.name
+        self.sortOrder = collection.sortOrder
+    }
+
+    func toCollection() -> Collection {
+        Collection(id: id, name: name, sortOrder: sortOrder)
+    }
+}
+
+@Model
 final class StoredHighlight {
     @Attribute(.unique) var id: UUID
     var paperID: String
@@ -148,5 +165,45 @@ enum Store {
             context.insert(StoredSubscription(subscription: subscription, sortOrder: index))
         }
         try? context.save()
+    }
+
+    /// Upsert OPML groups the same way as subscriptions: a group whose id
+    /// already exists is left alone, so re-importing the same file adds
+    /// nothing. Group ids are uuid5 of the category name (see
+    /// Core/UUIDv5.swift), so the same group always has the same id.
+    @MainActor
+    static func upsertCollections(_ collections: [Collection], in context: ModelContext) {
+        for collection in collections {
+            let id = collection.id
+            let descriptor = FetchDescriptor<StoredCollection>(predicate: #Predicate { $0.id == id })
+            if (try? context.fetch(descriptor).first) != nil { continue }
+            context.insert(StoredCollection(collection: collection))
+        }
+        try? context.save()
+    }
+
+    /// Persisted groups, in display order. Empty when nothing was ever imported.
+    @MainActor
+    static func fetchCollections(in context: ModelContext) -> [Collection] {
+        let descriptor = FetchDescriptor<StoredCollection>(sortBy: [SortDescriptor(\.sortOrder)])
+        return (try? context.fetch(descriptor))?.map { $0.toCollection() } ?? []
+    }
+
+    /// Persisted subscriptions, in stored order. Empty when nothing was ever imported.
+    @MainActor
+    static func fetchSubscriptions(in context: ModelContext) -> [Subscription] {
+        let descriptor = FetchDescriptor<StoredSubscription>(sortBy: [SortDescriptor(\.sortOrder)])
+        return (try? context.fetch(descriptor))?.map { $0.toSubscription() } ?? []
+    }
+
+    /// The persisted library for launch restore: groups + subscriptions as
+    /// last imported. Returns nil when nothing was ever imported, so the
+    /// caller keeps the (labelled) sample data instead of blanking the UI.
+    @MainActor
+    static func loadLibrary(in context: ModelContext) -> (collections: [Collection], subscriptions: [Subscription])? {
+        let collections = fetchCollections(in: context)
+        let subscriptions = fetchSubscriptions(in: context)
+        guard !collections.isEmpty || !subscriptions.isEmpty else { return nil }
+        return (collections, subscriptions)
     }
 }

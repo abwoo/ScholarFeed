@@ -153,7 +153,7 @@ struct ReaderView: View {
     private var aiSummarySection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("AI 摘要").font(.headline)
-            AISummaryProvenanceLabel(basis: .abstractOnly)
+            AISummaryProvenanceLabel()
             if isLoadingSummary {
                 ProgressView("正在生成摘要…")
                     .font(.caption)

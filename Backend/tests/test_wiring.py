@@ -71,7 +71,9 @@ def db():
 
 @pytest.fixture()
 def client(db):
-    return TestClient(app)
+    # Context manager: closes the TestClient portal (and its socket) on teardown.
+    with TestClient(app) as c:
+        yield c
 
 
 def _add_subscription(db, name, url, category):
@@ -152,6 +154,7 @@ def test_check_feed_health_task_persists_row(db):
         result = tasks.check_feed_health.run(f"http://127.0.0.1:{srv.server_port}/feed.xml")
     finally:
         srv.shutdown()
+        srv.server_close()
     assert result["ok"] is True and result["status"] == "ok"
     assert result["persisted"] is True
     rows = db.query(FeedHealth).all()

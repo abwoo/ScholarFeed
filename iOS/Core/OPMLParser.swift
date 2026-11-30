@@ -38,10 +38,19 @@ enum OPMLParser {
 
     /// Converts parsed feeds into app subscriptions, one collection per
     /// OPML category. Callers persist the returned values.
+    ///
+    /// Ids are stable, not random: a collection's id is uuid5 of its
+    /// category name and a subscription's id is uuid5 of its feed URL
+    /// (see Core/UUIDv5.swift — same derivation as the backend), so
+    /// importing the same file twice yields the same ids twice and the
+    /// store upsert turns the second import into a no-op. A feed URL
+    /// that appears twice in one file (e.g. under two categories) is
+    /// kept once, under its first category.
     static func subscriptions(from feeds: [ImportedFeed]) -> (collections: [Collection], subscriptions: [Subscription]) {
         var collections: [Collection] = []
         var collectionIDs: [String: UUID] = [:]
         var subscriptions: [Subscription] = []
+        var seenSubscriptionIDs: Set<UUID> = []
 
         for feed in feeds {
             let category = feed.category ?? "Uncategorised"
@@ -49,12 +58,17 @@ enum OPMLParser {
             if let existing = collectionIDs[category] {
                 collectionID = existing
             } else {
-                let collection = Collection(name: category, sortOrder: collections.count)
+                let collection = Collection(id: Collection.uuid(forName: category),
+                                            name: category, sortOrder: collections.count)
                 collectionIDs[category] = collection.id
                 collections.append(collection)
                 collectionID = collection.id
             }
+            let subscriptionID = Subscription.uuid(forFeedURL: feed.feedURL)
+            guard !seenSubscriptionIDs.contains(subscriptionID) else { continue }
+            seenSubscriptionIDs.insert(subscriptionID)
             subscriptions.append(Subscription(
+                id: subscriptionID,
                 title: feed.title,
                 feedURL: feed.feedURL,
                 websiteURL: feed.websiteURL,

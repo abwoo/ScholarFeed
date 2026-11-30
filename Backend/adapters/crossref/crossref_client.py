@@ -119,6 +119,20 @@ class CrossrefAdapter:
         self.mailto = mailto
         self.limiter = limiter or RateLimiter()
 
+    def fetch_by_doi(self, doi: str) -> RawItem | None:
+        """DOI completion: fetch one work by DOI (used by enrichment/enrich.py).
+
+        Returns the parsed item, or None when unavailable (404 / rate-limited /
+        network error) — enrichment is best-effort and must never raise.
+        Verified live 2026-11-30: 10.1038/nature12373 -> 200, 1 item.
+        """
+        try:
+            data = _get_json(f"{BASE}/{urllib.parse.quote(doi)}", mailto=self.mailto)
+            items = works_to_raw({"items": [data.get("message", {})]})
+            return items[0] if items else None
+        except Exception:  # noqa: BLE001 - DOI completion is best-effort
+            return None
+
     def fetch(self, since: dt.datetime | None = None, limit: int = 20) -> list[RawItem]:
         if not self.limiter.acquire():
             # Budget exhausted: caller falls back to PubMed / Europe PMC (see ingestion/scheduler.py)

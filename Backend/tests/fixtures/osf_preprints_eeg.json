@@ -1,0 +1,48 @@
+{
+  "data": [
+    {
+      "id": "4jch9_v1",
+      "type": "preprints",
+      "attributes": {
+        "title": "Expectation-management cues attenuate oculomotor inhibition induced by visual stimulus transitions",
+        "description": "Visual processing depends on recent stimulus history. A stimulus that breaks a sequence of identical stimuli (a switch) incurs oculomotor, pupillary, and electrophysiological processing costs. Hierarchical predictive coding proposes that the brain generates predictions across both lower sensory-driven levels and higher cognitive levels. It remains unclear whether switch costs of visual stimuli are modulated by top-down expectations or mainly driven by bottom-up sensory transitions. To address this gap, we used preemptive warning cues signaling upcoming switches to manipulate top-down expectations while preserving the sensory transition. Thirty participants covertly counted target shapes within sequences of targets and non-targets during simultaneous eye tracking and EEG recording. We compared responses to target stimuli in three conditions: target repetitions (no switch), uncued switches, and cued switches. We measured oculomotor inhibition (OMI) duration, pupil dilation, and P300 ERP amplitude. Results show longer OMI for uncued switches compared to repetitions, replicating previous results. Crucially, the warning cue eliminated this OMI switch cost and reduced the P300 amplitude, relative to uncued switches. In contrast, the warning cue did not affect pupil dilation, which increased in both switch conditions relative to the no switch condition. Finally, trial-by-trial OMI duration did not significantly predict P300 amplitude. Overall, these results indicate that OMI and P300 are sensitive to top-down expectations, whereas pupillary switch costs are mainly driven by bottom-up sensory transitions. This establishes OMI as a non-invasive covert marker of high-level cognitive processes.",
+        "doi": null,
+        "preprint_doi": null,
+        "date_published": "2026-11-29T13:11:22.561382",
+        "provider": null,
+        "tags": [
+          "EEG",
+          "eye movements",
+          "microsaccades",
+          "oculomotor inhibition",
+          "P300"
+        ]
+      },
+      "links": {
+        "html": "https://osf.io/preprints/psyarxiv/4jch9_v1/"
+      }
+    },
+    {
+      "id": "4jch9_v1",
+      "type": "preprints",
+      "attributes": {
+        "title": "Expectation-management cues attenuate oculomotor inhibition induced by visual stimulus transitions",
+        "description": "Visual processing depends on recent stimulus history. A stimulus that breaks a sequence of identical stimuli (a switch) incurs oculomotor, pupillary, and electrophysiological processing costs. Hierarchical predictive coding proposes that the brain generates predictions across both lower sensory-driven levels and higher cognitive levels. It remains unclear whether switch costs of visual stimuli are modulated by top-down expectations or mainly driven by bottom-up sensory transitions. To address this gap, we used preemptive warning cues signaling upcoming switches to manipulate top-down expectations while preserving the sensory transition. Thirty participants covertly counted target shapes within sequences of targets and non-targets during simultaneous eye tracking and EEG recording. We compared responses to target stimuli in three conditions: target repetitions (no switch), uncued switches, and cued switches. We measured oculomotor inhibition (OMI) duration, pupil dilation, and P300 ERP amplitude. Results show longer OMI for uncued switches compared to repetitions, replicating previous results. Crucially, the warning cue eliminated this OMI switch cost and reduced the P300 amplitude, relative to uncued switches. In contrast, the warning cue did not affect pupil dilation, which increased in both switch conditions relative to the no switch condition. Finally, trial-by-trial OMI duration did not significantly predict P300 amplitude. Overall, these results indicate that OMI and P300 are sensitive to top-down expectations, whereas pupillary switch costs are mainly driven by bottom-up sensory transitions. This establishes OMI as a non-invasive covert marker of high-level cognitive processes.",
+        "doi": null,
+        "preprint_doi": null,
+        "date_published": "2026-11-29T13:11:22.561382",
+        "provider": null,
+        "tags": [
+          "EEG",
+          "eye movements",
+          "microsaccades",
+          "oculomotor inhibition",
+          "P300"
+        ]
+      },
+      "links": {
+        "html": "https://osf.io/preprints/psyarxiv/4jch9_v1/"
+      }
+    }
+  ]
+}

@@ -6,12 +6,12 @@
 >
 > 通用原则：ScholarFeed 是通用产品，出厂空状态，不预置任何个人订阅；个人订阅基线不在本仓库。验证路线：以 EEG/BCI 为首个验证切口（validation vertical），验证通过后再扩到全学科；切口是验证用的测试集，不是默认值。
 >
-> 本轮改动（2026-11-30）：A 组接线（feeds / OPML 导出 / health / search / 日报持久化）、B 组契约（订阅 UUID 映射、`/papers/{id}` 404、OPML 导入持久化到 iOS Store、启动读分享链接、抽取式摘要端点）、C 组排序与清洗（不规则复数、`trusted_source`、`effective_date` + `rank_papers`、标题清洗）、D 组收尾（OPML 导入接库、建表懒加载、`run_tests.sh`、去重 canonical 注释、文档刷新）。全量测试 `./run_tests.sh` **133 passed**（Backend 106 + EmailWorker 27），在全新 `./.venv` 里从零重跑通过。
+> 本轮改动（2026-11-30）：A 组接线（feeds / OPML 导出 / health / search / 日报持久化）、B 组契约（订阅 UUID 映射、`/papers/{id}` 404、OPML 导入持久化到 iOS Store、启动读分享链接、抽取式摘要端点）、C 组排序与清洗（不规则复数、`trusted_source`、`effective_date` + `rank_papers`、标题清洗）、D 组收尾（OPML 导入接库、建表懒加载、`run_tests.sh`、去重 canonical 注释、文档刷新）。收尾轮（2026-11-30 晚）：适配器真实调用（Crossref/OSF 通，OpenAlex/S2 429 复现）、全量源普查（34 源）、真实多源去重（363→316）、enrich 接线、OPML 分组持久化、PDF 后端验证、deprecation 警告消除、AppIcon 与 Widget 接真实共享数据。全量测试 `./run_tests.sh` **178 passed、0 warnings**（Backend 151 + EmailWorker 27）。
 
 ## (1) OPML 导入导出 — 部分通过
 
 - 证据：`Backend/adapters/rss/opml.py`（`parse_opml` / `export_opml`）；`POST /feeds/opml/import` 现解析**并持久化**为 `Subscription` + `SubscriptionSource`（D 组补线，`test_opml_import_persists_subscriptions`：导入 2 条后 `GET /feeds/` 列出 2 条、导出含 2 个 `xmlUrl`；二次导入 `imported: 0`、`skipped_existing: 2`）；`GET /feeds/opml/export` 导出库内真实订阅（A 组，`test_opml_export_roundtrips_db_subscriptions`）；iOS 导入调 `Store.upsertSubscriptions` 持久化（B 组，代码已读，未编译）；`seeds/seed_demo.py`（默认 dry-run，只打印 5 条公开演示源）；`test_opml.py` 通过。
-- 缺口：导入/导出只在 SQLite TestClient 上验证，未在真实 Postgres 上跑过；`seed_demo.py --write` 非 dry-run 入库未执行过。
+- 缺口：导入/导出只在 SQLite TestClient 上验证，未在真实 Postgres 上跑过；`seed_demo.py --write` 非 dry-run 入库未执行过。已补：分组持久化（`StoredCollection`，`GET /feeds/collections`，收尾轮），重复导入按 URL 稳定 uuid5 去重（后端 `subscription_uuid_for_url` 与 iOS 同一推导）。
 
 ## (2) 识别解析 RSS/Atom/JSON Feed — 通过
 
@@ -20,8 +20,8 @@
 
 ## (3) 检测失效订阅源及解析异常 — 部分通过
 
-- 证据：`adapters/rss/health.py`（HTTP 状态、重定向、XML 形态、解析成功率、空/过期判定）；`GET /health/feeds` 现返回持久化的 `FeedHealth` 行（A 组，`test_feed_health_returns_persisted_rows`；`check_feed_health` 任务持久化有 `test_check_feed_health_task_persists_row`）；`test_feed_health.py` 通过；2026-11-30 抽测 10 条真实 URL：**8 条 ok**（ScienceDirect RSS 4 条、ACM eTOC 3 条、arXiv API 1 条），**2 条 empty**（`rss.arxiv.org/rss/physics.med-ph`、`rss.arxiv.org/rss/q-bio.NC`，HTTP 200 但 0 项）。
-- 缺口：抽测只覆盖少量源；全量普查未跑；健康检查定时任务未在 beat 下真实跑过。
+- 证据：`adapters/rss/health.py`（HTTP 状态、重定向、XML 形态、解析成功率、空/过期判定）；`GET /health/feeds` 现返回持久化的 `FeedHealth` 行（A 组，`test_feed_health_returns_persisted_rows`；`check_feed_health` 任务持久化有 `test_check_feed_health_task_persists_row`）；`test_feed_health.py` 通过；2026-11-30 全量普查 **34 个可实测源：ok 19、empty 6、rate_limited 5、error 4**（见 `Documentation/source-census.md`；arXiv RSS 6 分类全 empty，第四轮连续复现，应走 API；bioRxiv RSS 429、Europe PMC REST 两次 30 秒超时，需换出口复测）。
+- 缺口：健康检查定时任务未在 beat 下真实跑过；普查中 429/超时的源需换出口网络复测。
 
 ## (4) 订阅真实 Google Scholar Alert — 未通过
 
@@ -45,23 +45,23 @@
 
 ## (8) 订阅预印本平台 — 部分通过
 
-- 证据：适配器 `arxiv`、`biorxiv_medrxiv`、OSF 已实现；EEG/BCI 切口验证跑过真实请求：arXiv API、bioRxiv API、Europe PMC REST（见 `Documentation/validation-eeg-bci.md`）；C 组补了 `trusted_source` 标志，可信源跳过严格主题过滤（`test_trusted_source_ranking.py` 通过，NBER 等可信源不再被误滤）；OPML 导入以用户自己的 OPML 文件为准，出厂不预置。
-- 缺口：适配器无自动化真实网络调用测试；Research Square / SSRN 为 NEEDS_AUTH 未验证。
+- 证据：适配器 `arxiv`、`biorxiv_medrxiv`、OSF 已实现；EEG/BCI 切口验证跑过真实请求：arXiv API、bioRxiv API、Europe PMC REST（见 `Documentation/validation-eeg-bci.md`）；收尾轮逐个跑通真实查询：Crossref DOI 补全（`10.1038/nature12373`，200，0.69 秒）与 OSF（5 条，200）已通（见 `Documentation/validation-adapters.md`），共享 backoff（429 指数退避 2/4/8 秒，Retry-After 封顶 60 秒、超限 fail-fast）；OpenAlex / Semantic Scholar 在本机共享 IP 下 429 已复现（日额度耗尽），限流时返回明确 `RateLimitedError`、`health_check` 报 `rate_limited`，成功路径仍未验证；C 组补了 `trusted_source` 标志，可信源跳过严格主题过滤（`test_trusted_source_ranking.py` 通过，NBER 等可信源不再被误滤）；OPML 导入以用户自己的 OPML 文件为准，出厂不预置。
+- 缺口：OpenAlex / Semantic Scholar 成功路径未验证（需部署方 mailto / 免费 Key / 换出口）；Research Square / SSRN 为 NEEDS_AUTH 未验证。
 
 ## (9) 跨来源去重与版本关联 — 部分通过
 
 - 证据：后端为 canonical：`deduplication/dedup.py`（DOI/PMID/arXiv 精确 + 标题相似度 rapidfuzz，C 组修掉误合并——不同 DOI 永不合并，`test_differing_dois_never_merge`）+ `ingestion/dedup_preprocess.py`（批次内精确去重，`clean_doi` / `clean_arxiv_id` 唯一定义处）；`test_doi_dedup.py`、`test_title_similarity.py` 通过；`PaperVersion` 关联预印本/正式版（不合并、不删除）；iOS `Core/Deduplication.swift` 只做本地轻量精确键去重，注释已写明后端为 canonical、不得自立相似度规则（D 组）；排序侧 C 组补了 `effective_date` + `rank_papers`（无日期论文不再被降级，`test_undated_paper_is_not_demoted`）。
-- 缺口：去重只在单元测试数据上验证，未在真实多源入库数据上跑过；`paper_ids` 的版本关联未端到端验证。
+- 缺口：标题相似度去重与版本关联在真实池里 0 触发（池里无改写型重复、无预印本/正式版配对），正确性目前只由合成测试覆盖，待后续有这类数据的池子再验；`paper_ids` 的版本关联未端到端验证。真实多源去重已跑：三轮池 363 条 → 316 条，去除 47（重复率 12.9%，跨轮 20 条），见 `Documentation/validation-dedup-real.md`；顺带修了预印本（仅 arXiv ID）与正式版（仅 DOI）被误合并的问题，现走 `link_versions` 只关联、不合并。
 
 ## (10) 查看/收藏/搜索/阅读论文 — 部分通过
 
 - 证据：iOS 七个功能区（Today / Feeds / Library / Reader / Search / AddFeed / Settings）代码完整；`Paper` 模型、收藏（Bookmark）、阅读状态（ReadingState）、本地搜索（`SearchEngine.swift`）均已实现；后端 `GET /search` 已接库（A 组，`test_search_hits_title_word_only`；`mode=semantic` 明确报不可用、不编结果）；`GET /subscriptions/` 返回 iOS 形状（B 组：UUID id + `feedURL`，`test_subscriptions_ios_shape`）；`GET /papers/{id}` 查不到返回 HTTP 404（B 组，`test_get_missing_paper_returns_404`）；抽取式摘要端点 `GET /papers/{id}/summary` 已通（B 组，只复用摘要原句、不调 LLM，`test_summary_*` 4 个通过），Reader 已接该端点；分享扩展链接启动时由主 App 读取（B 组，`consumePendingSharedURL`，代码已读）。
-- 缺口：iOS **未在 Xcode 编译、未在真机验证**；前后端联调只到 TestClient 级，未在真机/模拟器上跑通。
+- 缺口：iOS **未在 Xcode 编译、未在真机验证**；前后端联调只到 TestClient 级，未在真机/模拟器上跑通。收尾轮补了 AppIcon（`Assets.xcassets`，深墨蓝底 + 白色书签，18 张全尺寸）与 Widget 接 App Group 真实共享日报（无数据显“暂无今日日报”），启动时从 SwiftData 恢复已存订阅；均只做静态检查，未编译。
 
 ## (11) PDF 管理与离线阅读 — 部分通过
 
-- 证据：后端 `PDFAsset` 模型（仅开放获取来源）；iOS Reader 有 PDF 入口与 BibTeX 导出代码；本地 RSS 模式可离线读已缓存内容。
-- 缺口：未在真机验证；PDF 下载/缓存/离线阅读全流程未端到端跑过；无真实 PDF 样本验证。
+- 证据：后端 `PDFAsset` 模型（仅开放获取来源）；iOS Reader 有 PDF 入口与 BibTeX 导出代码；本地 RSS 模式可离线读已缓存内容。收尾轮后端部分已验：arXiv 公开 PDF 2 篇（1706.03762，15 页；2005.14165，75 页）下载/缓存/元数据提取通过，见 `Documentation/validation-pdf-backend.md`，`ingestion/pdf_assets.py`（50 MiB 上限、非 PDF 拒绝落盘、缓存命中不发网络）。
+- 缺口：未在真机验证；PDF 下载/缓存/离线阅读全流程未端到端跑过。
 
 ## (12) 后端持续更新并接收 iOS 推送 — 未通过
 
@@ -70,8 +70,8 @@
 
 ## (13) 所有订阅适配器具备真实样本与自动化测试 — 部分通过
 
-- 证据：Backend pytest **106/106 通过**（18 个测试文件）、EmailWorker pytest **27/27 通过**（14 个测试文件），合计 **133 passed**（D 组在全新 `./.venv` 里用 `./run_tests.sh` 从零重跑）；API 路由已有测试（A 组接线回归 `test_wiring.py` 11 个、含 D 组补的 OPML 导入 2 个；B 组契约回归 7 个；C 组排序回归；D 组建表回归 2 个）；EmailWorker 有 11 封自造样本；RSS 解析、OPML、去重、Crossref 退避均有测试。
-- 缺口：“真实样本”不成立——样本全部为自造/假数据，无真实订阅源样本；适配器无真实网络调用测试；iOS XCTest 未编译、未跑过。
+- 证据：Backend pytest **151/151 通过**、EmailWorker pytest **27/27 通过**，合计 **178 passed、0 warnings**（`./run_tests.sh`）；API 路由已有测试（A 组接线回归、含 OPML 导入；B 组契约回归 7 个；C 组排序回归；D 组建表回归 2 个）；收尾轮新增 45 个测试：适配器真实调用回归 13 个（录制 fixture，不打真实网络）、真实多源去重 9 个、enrich/写库/分组 16 个、PDF 7 个；EmailWorker 有 11 封自造样本；RSS 解析、OPML、去重、Crossref 退避均有测试；Starlette deprecation 警告已消除（`httpx2` 依赖升级，非屏蔽）。
+- 缺口：“真实样本”只部分成立——Crossref/OSF 有录制真实响应 fixture，其余仍为自造样本；OpenAlex / Semantic Scholar 成功路径无真实样本；iOS XCTest 未编译、未跑过。
 
 ## (14) 所有核心功能在 iPhone 真机验证通过 — 未通过
 
@@ -85,4 +85,4 @@
 | 部分通过 | (1)(3)(5)(7)(8)(9)(10)(11)(13) |
 | 未通过 | (4)(6)(12)(14) |
 
-**一句话结论**：本轮 A/B/C/D 把所有云端能接的线都接上了——feeds、OPML 导入导出、health、search、日报持久化、订阅 UUID 契约、404、摘要端点、去重与排序机制，133 个测试在全新 venv 里全过；剩下的全部是必须在真实环境做的事（Xcode 编译、真机、docker + Postgres、beat 实跑、APNs、真实邮件、Cloudflare），一项都没法在云端代替。下一步不是再写代码，是在 Mac 上逐项跑通，清单见 `Documentation/known-limitations.md` §1。
+**一句话结论**：A/B/C/D 收尾轮把云端能做的都做完了——feeds、OPML 导入导出与分组持久化、health、search、日报持久化、订阅 UUID 契约、404、摘要端点、enrich 接线、PDF 后端、去重与排序机制、适配器真实调用、34 源普查、真实多源去重，178 个测试 0 警告全过；剩下的全部是必须在真实环境或由用户提供东西才能做的事（Xcode 编译、真机、docker + Postgres、beat 实跑、APNs、真实邮件、Cloudflare、OpenAlex/S2 的 mailto/Key、Scopus/WoS/CNKI），一项都没法在云端代替。下一步不是再写代码，是在 Mac 上逐项跑通，清单见 `Documentation/known-limitations.md` §1 与 §2（4–6 行）。

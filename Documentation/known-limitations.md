@@ -25,13 +25,13 @@
 
 | # | 事项 | 现状 | 闭合条件 |
 |---|---|---|---|
-| 1 | 适配器真实网络调用 | 2026-11-30 EEG/BCI 切口验证已跑过真实请求：PubMed、arXiv API、bioRxiv API、Europe PMC REST、JNE RSS、Nature 主刊/主题 RSS（见 `Documentation/validation-eeg-bci.md`）；Crossref / OpenAlex / Semantic Scholar / OSF 仍未跑真实查询 | 逐个剩余适配器跑真实查询并记录 |
-| 2 | 全量订阅源普查 | 健康检查只抽测 10 条真实 URL（8 ok、2 empty） | 全量源跑 `check_feed` 并记录 |
-| 3 | 真实多源去重 | 去重只在单元测试数据上验证 | 真实多源入库后核对去重结果与版本关联 |
+| 1 | 适配器真实网络调用 | 2026-11-30 EEG/BCI 切口验证已跑过真实请求：PubMed、arXiv API、bioRxiv API、Europe PMC REST、JNE RSS、Nature 主刊/主题 RSS（见 `Documentation/validation-eeg-bci.md`）；Crossref（DOI 补全）与 OSF 已于 2026-11-30 跑通真实查询（见 `Documentation/validation-adapters.md`）；OpenAlex / Semantic Scholar 在本机共享 IP 下 429 已复现（日额度耗尽，`Retry-After` 约 17 小时），限流时返回明确 `RateLimitedError` 且 `health_check` 报 `rate_limited`，但成功路径仍未验证 | OpenAlex / Semantic Scholar 在部署方 mailto / 免费 Key / 换出口后重验成功路径 |
+| 2 | 全量订阅源普查 | ✅ 2026-11-30 已跑：34 个可实测源，ok 19、empty 6、rate_limited 5、error 4（见 `Documentation/source-census.md`）；新增 DEPRECATED：RePEc NEP 与 QJE 猜测地址（404，无可用替代） | 定期复查；bioRxiv RSS 429 与 Europe PMC REST 超时需换出口网络复测 |
+| 3 | 真实多源去重 | ✅ 2026-11-30 已跑：/tmp 临时库 363 条 → 316 条，去除 47（重复率 12.9%，跨轮 20 条）；标题相似度与版本关联在真实池里 0 触发（见 `Documentation/validation-dedup-real.md`） | 待后续有改写型重复/版本配对的池子再验标题相似度与版本关联 |
 | 4 | Scopus / WoS API | API 未验证；解析器只有邮件样本 | 机构授权 Key + 真实 API 调用 |
 | 5 | CNKI | 无公开 API/RSS；解析器基于假设格式 | 用户发一封真实 CNKI 提醒邮件验证格式（见 §1-6） |
 | 6 | IEEE / ScienceDirect / Research Square / SSRN | 全部 NEEDS_AUTH，无 Key 未验证 | 各自的 API Key / 机构授权 |
-| 7 | PDF 全流程 | 无真实 PDF 样本验证 | 真机下载/缓存/离线阅读跑通 |
+| 7 | PDF 全流程 | 后端部分 ✅ 2026-11-30 已验：arXiv 公开 PDF 2 篇下载/缓存/元数据提取通过（见 `Documentation/validation-pdf-backend.md`）；真机离线阅读仍未验 | 真机下载/缓存/离线阅读跑通 |
 
 ## 3. 本轮已修（2026-11-30 A/B/C/D，测试通过，从本文件移除的旧项）
 
@@ -47,16 +47,26 @@
 
 ## 4. 已知功能缺口（代码里明确标出的占位，未修）
 
-- `GET /search` 的 `mode=semantic` 明确报 `semantic_available: false`、不编结果：无 embedding 提供方，需接向量模型后才可用（不是 bug，是诚实缺口）。
-- `enrichment/enrich.py`（Crossref / OpenAlex 补全）未接入任何路由或任务：能力在，调用方没有，留待后续接线时启用，不删。
+- `GET /search` 的 `mode=semantic` 明确报 `semantic_available: false`、不编结果：无 embedding 提供方，需接向量模型后才可用（不是 bug，是诚实缺口；小而美原则：不为“修掉”而塞本地重模型）。
 - `EmailWorker/forwarder.py` 的 IMAP 拉取路径存在，但 `worker.py` 入口不经过它；IMAP 实测（§1-7）时再决定接线方式。
-- iOS：无 AppIcon / Assets.xcassets；Widget 显示“尚未同步今日日报”（数据未打通）；OPML 导入的分组只存内存（无 `StoredCollection` 模型）；`AISummaryProvenanceLabel.Basis.fullText` 已无调用方（摘要端点只支持基于摘要），组件本身保留。
 - 语义搜索与推送之外的占位：`notifications/apns.py`（见 §1-8）、`adapters/email/`（薄接口占位，解析在 EmailWorker）。
+- 本轮新发现的遗留风险（已记录，未修）：Crossref 自身的 `backoff_delay` 仍无上限采用 Retry-After（与已修的共享 backoff 同类风险；见 `Documentation/validation-adapters.md` §3.1）；订阅稳定 id 需注意——旧 `subscription_uuid` 是按整数 db id 推导的（B 组契约，未动），URL 稳定 id 是新增的 `subscription_uuid_for_url()`（`scholarfeed:subscription:url:<url>`），两者并存，iOS 与后端用同一推导。
+
+## 4a. 本轮已修（2026-11-30 收尾，测试通过，从 §2/§4 移除的旧项）
+
+- 适配器真实调用：Crossref（DOI 补全）与 OSF 已跑通真实查询（见 `Documentation/validation-adapters.md`）；OpenAlex / Semantic Scholar 在本机共享 IP 下 429 已复现，限流时返回明确 `RateLimitedError`、`health_check` 报 `rate_limited`，成功路径仍未验证（需部署方 mailto / 免费 Key / 换出口）；共享 backoff 的 Retry-After 封顶 60 秒、超限 fail-fast（此前 OpenAlex 的 `Retry-After: 62177` 会让调用睡 17 小时，已修）。
+- 全量订阅源普查与真实多源去重：见 §2-2、§2-3；去重顺带修了预印本（仅 arXiv ID）与正式版（仅 DOI）被 `is_duplicate` 误合并的问题，现走 `link_versions` 只关联、不合并。
+- enrich 接线：`enrichment/enrich.py` 已接入库流程（`ingestion/writer.py` 新建为真正写库器），缺字段补全一次、失败静默、`Paper.enriched_from` 可追踪；每批最多 8 次补全调用。
+- OPML 分组持久化：新增 `StoredCollection` 模型（后端表 + iOS SwiftData），`GET /feeds/collections` 返回分组；重复导入按规范化 URL 去重，前后端统一用 URL 稳定 uuid5；iOS 顺带补了启动时从 SwiftData 恢复已存订阅（此前每次启动都从示例数据初始化）。
+- PDF 后端流程：`ingestion/pdf_assets.py` 下载/缓存/元数据提取已验（arXiv 公开 PDF 2 篇，见 `Documentation/validation-pdf-backend.md`）；真机离线阅读仍留给用户。
+- 清理：`AISummaryProvenanceLabel.Basis` 整个删掉（`fullText` 已无调用方），label 改为无参固定显示；Starlette 的 httpx TestClient deprecation 警告已消除——根因是 starlette 1.10 优先用 `httpx2` 包，`requirements.txt` 加 `httpx2>=2.0,<3`，不是屏蔽警告；`pytest.ini` 显式设 `asyncio_default_fixture_loop_scope`；全量测试 **178 passed、0 warnings**。
+- iOS 云端可做部分：`Assets.xcassets` 已补（深墨蓝底 + 白色书签图标，18 张全尺寸）；Widget 已接 App Group 共享的今日日报，无数据时显示“暂无今日日报”，“尚未同步今日日报”文案全库清零。Swift 未编译，需用户在 Mac 上 Xcode 26 验证。
 
 ## 5. 抽测中发现的真实问题
 
 - `rss.arxiv.org/rss/physics.med-ph` 与 `rss.arxiv.org/rss/q-bio.NC`：HTTP 200 但解析出 0 项，`check_feed` 判为 `empty`（2026-11-30 抽测）。可能原因：该分类近期无新内容，或 `rss.arxiv.org` 对该路径返回空 feed；需后续复查，不宜直接判为失效源。
-- 已失效的订阅地址（DEPRECATED，2026-11-30 复测）：`nature.com/nneuro.rss`（303 跳转到登录页、跟随后 404）；替代地址 `nature.com/subjects/neuroscience.rss`（30 项，ok）与 `nature.com/neuro.rss`（8 项，ok）可用。Europe PMC search RSS（`europepmc.org/searchrss`）本机云端 IP 被 Cloudflare 403 拦，REST API 仍是支持的路径，403 不代表源已死。
+- 全量订阅源普查（2026-11-30，见 `Documentation/source-census.md`）：34 个可实测源，ok 19、empty 6（全部是 arXiv RSS，第四轮连续复现）、rate_limited 5、error 4。新增状态：bioRxiv RSS 本次 429（60 秒后重试仍 429，本机共享 IP 限流，API 正常，不代表源已死）；Europe PMC REST 两次 30 秒读超时（此前三轮均为 ok，需换出口网络复测）；OpenAlex / Semantic Scholar 仍是 429（共享 IP 匿名配额耗尽）。
+- 已失效的订阅地址（DEPRECATED，2026-11-30 复测）：`nature.com/nneuro.rss`（303 跳转到登录页、跟随后 404；本次普查直接 404）；替代地址 `nature.com/subjects/neuroscience.rss`（30 项，ok）与 `nature.com/neuro.rss`（8 项，ok）可用。新增 DEPRECATED（均为经济轮猜测地址、404、未找到可用替代，不编造）：RePEc NEP `ideas.repec.org/n/nep-all.rss`、Oxford QJE `academic.oup.com/rss/site_5311/3103.xml`。Europe PMC search RSS（`europepmc.org/searchrss`）本机云端 IP 被 Cloudflare 403 拦，REST API 仍是支持的路径，403 不代表源已死。
 
 ## 6. 全局禁令遵守情况
 

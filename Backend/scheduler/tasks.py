@@ -49,7 +49,19 @@ def poll_tier1() -> dict:
     specs = [{"source_type": "crossref", "source_id": j} for j in TIER1_JOURNALS[:8]]
     # Crossref budget is 6-8 queries/run: Tier 1 journal names are batched as queries;
     # remaining journals are covered by keyword queries + PubMed/Europe PMC fallback.
-    return poll_sources(specs)
+    # Polling now persists: fetched items are written to the library
+    # (ingestion/writer.py) when the DB is reachable; a DB failure leaves
+    # the poll report intact and only drops persistence.
+    db = None
+    try:
+        db = _get_session()
+    except Exception:  # noqa: BLE001 - DB unavailable: poll read-only
+        db = None
+    try:
+        return poll_sources(specs, db=db)
+    finally:
+        if db is not None:
+            db.close()
 
 
 # Validation-vertical example queries (EEG/BCI — see README §验证路线).
@@ -65,7 +77,16 @@ VALIDATION_VERTICAL_QUERIES = [
 @celery_app.task(name="scheduler.tasks.poll_tier2")
 def poll_tier2(queries: list[dict] | None = None) -> dict:
     from ingestion.scheduler import poll_sources
-    return poll_sources(queries if queries is not None else VALIDATION_VERTICAL_QUERIES)
+    db = None
+    try:
+        db = _get_session()
+    except Exception:  # noqa: BLE001 - DB unavailable: poll read-only
+        db = None
+    try:
+        return poll_sources(queries if queries is not None else VALIDATION_VERTICAL_QUERIES, db=db)
+    finally:
+        if db is not None:
+            db.close()
 
 
 @celery_app.task(name="scheduler.tasks.generate_daily_digest")

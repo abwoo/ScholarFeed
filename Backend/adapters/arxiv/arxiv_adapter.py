@@ -96,7 +96,13 @@ class ArxivAdapter:
         return out
 
     def fetch_rss(self, category: str = "cs.AI", limit: int = 50) -> list[RawItem]:
-        """arXiv RSS per category, e.g. https://rss.arxiv.org/rss/cs.AI (same 3 s gap rule)."""
+        """arXiv RSS per category, e.g. https://rss.arxiv.org/rss/cs.AI (same 3 s gap rule).
+
+        NOTE: rss.arxiv.org has returned 0 items for every category probed
+        in four consecutive checks (EEG/BCI, AI for Science, econ/math,
+        and the 2026-11-30 full source census) while the API stays healthy.
+        Prefer the arXiv API for discovery; use this only as a fallback.
+        """
         _, items = parse_feed_bytes(_get_with_retry(
             f"https://rss.arxiv.org/rss/{category}", {"User-Agent": "ScholarFeed/0.1"}))
         for it in items[:limit]:

@@ -1,14 +1,22 @@
 """Semantic Scholar Graph API (api.semanticscholar.org/graph/v1). No key for basic use
-(100 req / 5 min unauthenticated); API key via env SEMANTIC_SCHOLAR_API_KEY if supplied."""
+(100 req / 5 min unauthenticated); API key via env SEMANTIC_SCHOLAR_API_KEY if supplied.
+
+Rate-limit behaviour (verified 2026-11-30 on this shared IP): anonymous calls
+429 immediately — the shared egress IP has exhausted the unauthenticated
+budget. `_get_json` retries 429 with exponential backoff (2/4/8 s,
+Retry-After wins) and then raises `RateLimitedError`, a clear, catchable
+signal. Remediation is an API key (optional enhancement, not a product
+prerequisite) or a different egress IP.
+"""
 from __future__ import annotations
 
 import datetime as dt
-import json
 import os
+import urllib.error
 import urllib.parse
-import urllib.request
 
-from adapters.base import HealthResult, RawItem
+from adapters.base import (USER_AGENT, HealthResult, RawItem, RateLimitedError,
+                           fetch_json_with_backoff)
 from adapters.registry import register
 
 BASE = "https://api.semanticscholar.org/graph/v1/paper/search"
@@ -16,12 +24,10 @@ FIELDS = "title,abstract,authors,year,venue,externalIds,url,openAccessPdf"
 
 
 def _get_json(url: str) -> dict:
-    headers = {"User-Agent": "ScholarFeed/0.1"}
+    headers = {"User-Agent": USER_AGENT}
     if os.environ.get("SEMANTIC_SCHOLAR_API_KEY"):
         headers["x-api-key"] = os.environ["SEMANTIC_SCHOLAR_API_KEY"]
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=30) as res:
-        return json.loads(res.read())
+    return fetch_json_with_backoff(url, headers, source="semantic_scholar")
 
 
 @register("semantic_scholar")
@@ -51,5 +57,11 @@ class SemanticScholarAdapter:
         try:
             _get_json(f"{BASE}?query=EEG&limit=1&fields=title")
             return HealthResult(source_id=self.source_id, ok=True, http_status=200, status="ok")
+        except RateLimitedError as e:
+            return HealthResult(source_id=self.source_id, ok=False, http_status=429,
+                                status="rate_limited", detail=str(e))
+        except urllib.error.HTTPError as e:
+            return HealthResult(source_id=self.source_id, ok=False, http_status=e.code,
+                                status="rate_limited" if e.code == 429 else "error", detail=str(e))
         except Exception as e:  # noqa: BLE001
             return HealthResult(source_id=self.source_id, ok=False, status="error", detail=str(e))

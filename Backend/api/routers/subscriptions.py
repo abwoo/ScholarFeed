@@ -15,6 +15,7 @@ iOS contract (2026-11-30, B group):
   must switch to ``db_id`` for the integer key or parse ``id`` as a UUID.
 """
 import uuid
+from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
@@ -31,6 +32,48 @@ _SUBSCRIPTION_NAMESPACE = uuid.NAMESPACE_URL
 def subscription_uuid(db_id: int) -> str:
     """Stable UUID string for a subscription's integer database id."""
     return str(uuid.uuid5(_SUBSCRIPTION_NAMESPACE, f"scholarfeed:subscription:{db_id}"))
+
+
+def normalize_feed_url(url: str) -> str:
+    """Canonical form of a feed URL for dedup and stable ids: strip
+    surrounding whitespace, lowercase scheme and host, keep path / query /
+    fragment (including case) verbatim. The iOS client mirrors this exact
+    rule (see iOS/Core/UUIDv5.swift); unparseable input is returned
+    stripped, never raised on."""
+    url = (url or "").strip()
+    if not url:
+        return ""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    if not parts.scheme and not parts.netloc:
+        return url
+    host = (parts.hostname or "").lower()
+    if ":" in host:  # IPv6 literal: re-add the brackets urlsplit stripped
+        host = f"[{host}]"
+    netloc = ""
+    if parts.username:
+        netloc += parts.username
+        if parts.password:
+            netloc += f":{parts.password}"
+        netloc += "@"
+    netloc += host
+    if parts.port:
+        netloc += f":{parts.port}"
+    return urlunsplit((parts.scheme.lower(), netloc, parts.path, parts.query, parts.fragment))
+
+
+def subscription_uuid_for_url(url: str) -> str:
+    """Stable UUID string for a feed URL: the same namespace + uuid5 call
+    shape as :func:`subscription_uuid`, keyed on the normalised URL
+    instead of the integer db id. The same URL always maps to the same
+    UUID on any machine and before any row exists, so OPML re-imports
+    (backend + iOS) can dedup on the id itself instead of minting a new
+    one per import. ``""`` maps to the uuid5 of the empty name; callers
+    should skip empty URLs before calling this."""
+    return str(uuid.uuid5(_SUBSCRIPTION_NAMESPACE,
+                          f"scholarfeed:subscription:url:{normalize_feed_url(url)}"))
 
 
 def subscription_to_dict(s: Subscription) -> dict:

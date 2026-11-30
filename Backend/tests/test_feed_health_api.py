@@ -47,6 +47,7 @@ def test_json_api_endpoint_is_not_applicable_not_a_failure():
         assert "health_check" in r.detail
     finally:
         srv.shutdown()
+        srv.server_close()
 
 
 def test_rss_still_reports_ok_through_same_function():
@@ -56,6 +57,7 @@ def test_rss_still_reports_ok_through_same_function():
         assert r.ok is True and r.status == "ok"
     finally:
         srv.shutdown()
+        srv.server_close()
 
 
 def test_dispatcher_routes_rss_to_check_feed():
@@ -65,6 +67,7 @@ def test_dispatcher_routes_rss_to_check_feed():
         assert r.ok is True and r.status == "ok"
     finally:
         srv.shutdown()
+        srv.server_close()
 
 
 def test_dispatcher_routes_api_to_adapter_health_check(monkeypatch):

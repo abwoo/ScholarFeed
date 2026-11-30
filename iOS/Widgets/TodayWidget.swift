@@ -2,25 +2,33 @@ import WidgetKit
 import SwiftUI
 
 /// Today widget: the daily digest at a glance — date, paper count and the
-/// top "worth a deep read" title. No paper content is invented here: when
-/// there is no real data the widget says so instead of showing sample
-/// papers as if they were live.
+/// top "worth a deep read" title. It reads the real shared store written by
+/// the main app after each refresh (see Core/SharedDigestStore): when there
+/// is no digest for today it says "暂无今日日报" instead of inventing papers
+/// or claiming a sync is pending.
 struct TodayWidgetProvider: TimelineProvider {
     func placeholder(in context: Context) -> TodayEntry {
         TodayEntry(date: Date(), paperCount: 10, topTitle: "今日日报", isSample: true)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (TodayEntry) -> Void) {
-        completion(TodayEntry(date: Date(), paperCount: 10, topTitle: "今日日报", isSample: true))
+        completion(entryFromSharedStore())
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<TodayEntry>) -> Void) {
-        // Real implementation: read the shared App Group store written by
-        // the main app after each refresh (paper count + top 3 titles).
-        // Until that store exists, the widget shows the not-yet-synced state.
-        let entry = TodayEntry(date: Date(), paperCount: 0, topTitle: "尚未同步今日日报", isSample: false)
+        let entry = entryFromSharedStore()
         let next = Calendar.current.date(byAdding: .hour, value: 1, to: Date()) ?? Date()
         completion(Timeline(entries: [entry], policy: .after(next)))
+    }
+
+    /// One entry from the shared App Group store: today's real digest when
+    /// the app published one, otherwise the explicit no-data state.
+    private func entryFromSharedStore() -> TodayEntry {
+        if let digest = SharedDigestStore.readToday() {
+            return TodayEntry(date: digest.date, paperCount: digest.paperCount,
+                              topTitle: digest.topTitle, isSample: false)
+        }
+        return TodayEntry(date: Date(), paperCount: 0, topTitle: "暂无今日日报", isSample: false)
     }
 }
 

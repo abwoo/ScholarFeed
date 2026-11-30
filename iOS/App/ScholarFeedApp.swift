@@ -11,7 +11,7 @@ struct ScholarFeedApp: App {
         WindowGroup {
             ContentView()
                 .environment(appState)
-                .modelContainer(for: [StoredPaper.self, StoredSubscription.self, StoredHighlight.self])
+                .modelContainer(for: [StoredPaper.self, StoredSubscription.self, StoredCollection.self, StoredHighlight.self])
                 .onAppear {
                     // Share Extension handoff: the extension writes
                     // `pendingSharedURL` into the App Group; the main app

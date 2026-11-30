@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftData
 
 /// Single source of truth for in-memory UI state.
 /// Persisted data lives in SwiftData (see Persistence/Store.swift);
@@ -84,6 +85,19 @@ final class AppState {
         pendingSharedURL = nil
     }
 
+    /// Launch restore (2026-11-30): replace the sample-data library with
+    /// the persisted one (OPML import) when there is one. Without this,
+    /// an import vanished on the next launch even though the rows were in
+    /// SwiftData — AppState started from SampleData every time. No-op
+    /// when nothing was ever imported, so first launch still shows the
+    /// labelled sample data.
+    @MainActor
+    func restorePersistedLibrary(in context: ModelContext) {
+        guard let library = Store.loadLibrary(in: context) else { return }
+        collections = library.collections
+        subscriptions = library.subscriptions
+    }
+
     @MainActor
     func refreshToday() async {
         guard !isRefreshing else { return }
@@ -95,6 +109,18 @@ final class AppState {
         // records that no live refresh has happened yet.
         try? await Task.sleep(for: .seconds(1))
         lastRefreshDate = Date()
+        publishTodayDigest()
+    }
+
+    /// Publish today's digest to the App Group store the Today widget reads
+    /// (see Core/SharedDigestStore). Guarded: sample data is never
+    /// published — while todayPapers are still the labelled sample set,
+    /// the widget keeps showing "暂无今日日报". Once a real fetch replaces
+    /// the sample papers, the next refresh publishes automatically.
+    func publishTodayDigest() {
+        guard todayPapers != SampleData.todayPapers,
+              let top = todayPapers.first else { return }
+        SharedDigestStore.publish(paperCount: todayPapers.count, topTitle: top.title)
     }
 
     func toggleSaved(_ paper: Paper) {
