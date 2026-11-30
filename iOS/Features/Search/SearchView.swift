@@ -5,15 +5,25 @@ import SwiftUI
 /// abstract > keywords. No network search is faked: when the backend is
 /// configured, the same query is also sent to /api/v1/search.
 ///
-/// Saved searches are user-added only: nothing is pre-seeded. They are
-/// stored as a plain string array in UserDefaults (@AppStorage), so the
-/// list starts empty on a fresh install.
+/// Saved searches are user-added only: nothing is pre-seeded. @AppStorage
+/// cannot store an array, so the list is JSON-encoded into Data under the
+/// `savedSearches` key (a plain `[String]` @AppStorage never persisted);
+/// the list starts empty on a fresh install.
 struct SearchView: View {
     @Environment(AppState.self) private var appState
-    @AppStorage("savedSearches") private var savedSearches: [String] = []
+    @AppStorage("savedSearches") private var savedSearchesData: Data = Data()
     @State private var query = ""
     @State private var backendResults: [Paper] = []
     @State private var backendError: String?
+
+    private var savedSearches: [String] {
+        get {
+            (try? JSONDecoder().decode([String].self, from: savedSearchesData)) ?? []
+        }
+        nonmutating set {
+            savedSearchesData = (try? JSONEncoder().encode(newValue)) ?? Data()
+        }
+    }
 
     private var corpus: [Paper] {
         Deduplication.deduplicate(appState.todayPapers + appState.savedPapers)
@@ -35,7 +45,7 @@ struct SearchView: View {
         NavigationStack {
             List {
                 if query.isEmpty {
-                    Section("已保存的检索") {
+                    Section {
                         if savedSearches.isEmpty {
                             Text("还没有已保存的检索，在上方搜索后保存。")
                                 .foregroundStyle(.secondary)
@@ -47,6 +57,10 @@ struct SearchView: View {
                             }
                             .onDelete(perform: deleteSavedSearches)
                         }
+                    } header: {
+                        Text("已保存的检索")
+                    } footer: {
+                        Text("你保存过的搜索词，点一下直接搜。")
                     }
                 } else {
                     if !isQuerySaved {
@@ -96,6 +110,10 @@ struct SearchView: View {
     private func saveCurrentQuery() {
         guard !trimmedQuery.isEmpty, !savedSearches.contains(trimmedQuery) else { return }
         savedSearches.append(trimmedQuery)
+        // Clear the query so the saved list becomes visible at once:
+        // the section only shows while the search box is empty, and
+        // without this the user never saw what they had just saved.
+        query = ""
     }
 
     private func deleteSavedSearches(at offsets: IndexSet) {

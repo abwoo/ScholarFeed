@@ -28,12 +28,23 @@ struct TodayView: View {
                 ContentUnavailableView {
                     Label("暂无今日论文", systemImage: "doc.text.magnifyingglass")
                 } description: {
-                    Text("还没有真实论文。去 Feeds 导入 OPML 或添加订阅，刷新后这里会显示真实论文。")
-                } actions: {
-                    Button("去 Feeds 添加订阅") {
-                        appState.selectedTab = .feeds
+                    if !appState.subscriptions.isEmpty, let reason = appState.lastRefreshError {
+                        Text(reason)
+                    } else {
+                        Text("还没有真实论文。去 Feeds 导入 OPML 或添加订阅，刷新后这里会显示真实论文。")
                     }
-                    .buttonStyle(.borderedProminent)
+                } actions: {
+                    if appState.subscriptions.isEmpty {
+                        Button("去 Feeds 添加订阅") {
+                            appState.selectedTab = .feeds
+                        }
+                        .buttonStyle(.borderedProminent)
+                    } else {
+                        Button("重试") {
+                            Task { await appState.refreshToday(force: true) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
                 }
             } else {
                 ScrollView {
@@ -70,7 +81,7 @@ struct TodayView: View {
                     .padding()
                 }
                 .refreshable {
-                    await appState.refreshToday()
+                    await appState.refreshToday(force: true)
                 }
                 }
             }
@@ -89,6 +100,15 @@ struct TodayView: View {
             }
             .sheet(isPresented: $isShowingSettings) {
                 SettingsView()
+            }
+            .task {
+                // Auto-refresh on appear when there is nothing to show:
+                // refresh used to live only under pull-to-refresh, so a
+                // user who had just subscribed still saw "暂无今日论文".
+                // Throttled inside refreshToday (5 min, skipped while empty).
+                if appState.todayPapers.isEmpty {
+                    await appState.refreshToday()
+                }
             }
         }
     }

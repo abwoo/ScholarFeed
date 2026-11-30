@@ -21,6 +21,20 @@ struct FeedsView: View {
     @State private var renameCollectionName = ""
     @State private var collectionToDelete: Collection?
 
+    /// Collapsed collection ids, persisted across launches. @AppStorage
+    /// cannot store a Set (or an array) directly, so — like the saved
+    /// searches in SearchView — the set is JSON-encoded into Data.
+    @AppStorage("collapsedCollectionIDs") private var collapsedCollectionIDsData: Data = Data()
+
+    private var collapsedCollectionIDs: Set<UUID> {
+        get {
+            (try? JSONDecoder().decode(Set<UUID>.self, from: collapsedCollectionIDsData)) ?? []
+        }
+        nonmutating set {
+            collapsedCollectionIDsData = (try? JSONEncoder().encode(newValue)) ?? Data()
+        }
+    }
+
     /// OPML has no system-declared UTType on iOS:
     /// `UTType(filenameExtension: "opml")` returns nil, so the old
     /// importer only offered `.xml` and Files greyed out real .opml
@@ -33,7 +47,7 @@ struct FeedsView: View {
     /// Export writes a real .opml file: prefer a declared OPML type
     /// conforming to XML, fall back to .data (the defaultFilename still
     /// ends in .opml, so the file lands with the right extension).
-    static let opmlExportContentType: UTType =
+    nonisolated static let opmlExportContentType: UTType =
         UTType(filenameExtension: "opml", conformingTo: .xml) ?? .data
 
     private var filteredSubscriptions: [Subscription] {
@@ -80,22 +94,28 @@ struct FeedsView: View {
                         // invisible and can neither be renamed nor deleted.
                         ForEach(sortedCollections, id: \.id) { collection in
                             let subs = filteredSubscriptions.filter { $0.collectionID == collection.id }
-                            Section(header: collectionHeader(collection)) {
-                                if subs.isEmpty {
-                                    Text("该分类下暂无订阅")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                } else {
-                                    ForEach(subs) { subscription in
-                                        SubscriptionRow(subscription: subscription) {
-                                            deleteSubscription(subscription)
+                            let isCollapsed = collapsedCollectionIDs.contains(collection.id)
+                            Section(header: collectionHeader(collection, isCollapsed: isCollapsed)) {
+                                // Collapsed sections hide their rows but keep
+                                // the header, so an empty collection can still
+                                // be collapsed, renamed or deleted.
+                                if !isCollapsed {
+                                    if subs.isEmpty {
+                                        Text("该分类下暂无订阅")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    } else {
+                                        ForEach(subs) { subscription in
+                                            SubscriptionRow(subscription: subscription) {
+                                                deleteSubscription(subscription)
+                                            }
                                         }
-                                    }
-                                    .onMove { source, destination in
-                                        move(subscriptionIDs: subs.map(\.id), source: source, destination: destination)
-                                    }
-                                    .onDelete { offsets in
-                                        deleteSubscriptions(at: offsets, in: subs)
+                                        .onMove { source, destination in
+                                            move(subscriptionIDs: subs.map(\.id), source: source, destination: destination)
+                                        }
+                                        .onDelete { offsets in
+                                            deleteSubscriptions(at: offsets, in: subs)
+                                        }
                                     }
                                 }
                             }
@@ -157,7 +177,7 @@ struct FeedsView: View {
                 Button("创建") { createCollection() }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("输入新分类的名字，例如“脑机接口”。")
+                Text("输入新分类的名字。")
             }
             .alert("重命名分类", isPresented: Binding(get: { collectionToRename != nil }, set: { if !$0 { collectionToRename = nil } })) {
                 TextField("分类名称", text: $renameCollectionName)
@@ -183,11 +203,24 @@ struct FeedsView: View {
         appState.collections.sorted { $0.sortOrder < $1.sortOrder }
     }
 
-    // MARK: - Collection header (rename / delete)
+    // MARK: - Collection header (collapse / rename / delete)
 
-    private func collectionHeader(_ collection: Collection) -> some View {
+    /// Tapping the name/chevron toggles the section; the ellipsis menu
+    /// still holds rename/delete. The chevron points down when expanded
+    /// and right when collapsed.
+    private func collectionHeader(_ collection: Collection, isCollapsed: Bool) -> some View {
         HStack {
-            Text(collection.name)
+            Button {
+                toggleCollapsed(collection)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(collection.name)
+                }
+            }
+            .buttonStyle(.plain)
             Spacer()
             Menu {
                 Button("重命名") { beginRename(collection) }
@@ -202,6 +235,16 @@ struct FeedsView: View {
             Button("重命名") { beginRename(collection) }
             Button("删除分类…", role: .destructive) { collectionToDelete = collection }
         }
+    }
+
+    private func toggleCollapsed(_ collection: Collection) {
+        var collapsed = collapsedCollectionIDs
+        if collapsed.contains(collection.id) {
+            collapsed.remove(collection.id)
+        } else {
+            collapsed.insert(collection.id)
+        }
+        collapsedCollectionIDs = collapsed
     }
 
     // MARK: - Collections: create / rename / delete
@@ -357,6 +400,12 @@ struct FeedsView: View {
             Store.upsertCollections(collections, in: modelContext)
             Store.upsertSubscriptions(subscriptions, in: modelContext)
             showNotice(title: "导入结果", message: "已导入 \(newSubscriptions.count) 个订阅，\(newCollections.count) 个分组。")
+            // Import alone used to never pull anything: the new
+            // subscriptions sat there with no papers until the user
+            // happened to pull-to-refresh on Today. Pull once now.
+            if !newSubscriptions.isEmpty {
+                Task { await appState.refreshToday(force: true) }
+            }
         } catch let error as OPMLParser.OPMLError {
             switch error {
             case .noFeedsFound:
@@ -383,7 +432,7 @@ struct FeedsView: View {
         var updated = appState.subscriptions
         for index in updated.indices {
             guard !updated[index].isPaused else { continue }
-            let (_, status) = await client.fetchFeed(updated[index])
+            let (_, status, _) = await client.fetchFeed(updated[index])
             updated[index].feedStatus = status
             updated[index].lastCheckedAt = Date()
         }
@@ -417,26 +466,30 @@ private struct SubscriptionRow: View {
     var onDelete: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(subscription.title)
-                    .font(.headline)
-                    .lineLimit(2)
-                HStack(spacing: 6) {
-                    Text(subscription.sourceType.displayName)
-                    Text("·")
-                    FeedStatusBadge(status: subscription.isPaused ? .paused : subscription.feedStatus)
-                    if subscription.unreadCount > 0 {
-                        Text("\(subscription.unreadCount) 未读")
+        NavigationLink {
+            SubscriptionDetailView(subscription: subscription)
+        } label: {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(subscription.title)
+                        .font(.headline)
+                        .lineLimit(2)
+                    HStack(spacing: 6) {
+                        Text(subscription.sourceType.displayName)
+                        Text("·")
+                        FeedStatusBadge(status: subscription.isPaused ? .paused : subscription.feedStatus)
+                        if subscription.unreadCount > 0 {
+                            Text("\(subscription.unreadCount) 未读")
+                        }
                     }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                Text(subscription.updateFrequency.displayName)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    Text(subscription.updateFrequency.displayName)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
             }
-            Spacer()
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(subscription.isPaused ? "恢复" : "暂停") {

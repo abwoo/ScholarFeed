@@ -1,4 +1,5 @@
 import SwiftUI
+import SwiftData
 
 /// Add Feed: one smart input. Type a URL, DOI, journal name or keyword and
 /// the app tells you what it recognised before subscribing anything.
@@ -88,11 +89,14 @@ struct AddFeedView: View {
 
     /// Add a subscription and persist it: appending to AppState alone
     /// loses the subscription on the next launch (Store is the source
-    /// of truth on restart). Upsert dedups on the stable id.
+    /// of truth on restart). Upsert dedups on the stable id. Then pull
+    /// once, so the new feed's papers reach Today without waiting for
+    /// the user to happen to pull-to-refresh there.
     private func addSubscription(_ subscription: Subscription) {
         guard !appState.subscriptions.contains(where: { $0.id == subscription.id }) else { return }
         appState.subscriptions.append(subscription)
         Store.upsertSubscriptions([subscription], in: modelContext)
+        Task { await appState.refreshToday(force: true) }
     }
 
     @ViewBuilder

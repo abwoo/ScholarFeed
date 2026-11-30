@@ -30,27 +30,59 @@ actor RSSClient {
             case .parseFailed(let detail): return "Could not parse feed: \(detail)"
             }
         }
+
+        /// User-facing reason in Chinese: `fetchFeed` returns this in its
+        /// `error` slot so detail pages and Today can say *why* a feed
+        /// came back empty instead of showing a silent blank list.
+        /// Network failures are reported by the caller, not here.
+        var chineseDescription: String {
+            switch self {
+            case .invalidURL: return "订阅地址无效"
+            case .badStatus(let code): return "该源返回 HTTP \(code)"
+            case .unsupportedFormat: return "该源不是 RSS、Atom 或 JSON Feed 格式"
+            case .parseFailed(let detail): return "解析失败：\(detail)"
+            }
+        }
     }
 
     /// Fetches one feed and returns its papers (deduplicated, newest first).
-    /// `feedStatus` reports the health outcome for FeedsView.
-    func fetchFeed(_ subscription: Subscription) async -> (papers: [Paper], status: FeedStatus) {
+    /// `status` reports the health outcome for FeedsView; `error` is the
+    /// Chinese reason when nothing came back (nil URL, HTTP status, parse
+    /// failure, network failure, or a healthy feed with zero items) and
+    /// nil on a successful non-empty fetch, so callers never have to
+    /// guess why a list is empty.
+    func fetchFeed(_ subscription: Subscription) async -> (papers: [Paper], status: FeedStatus, error: String?) {
         guard let url = subscription.feedURL else {
-            return ([], .awaitingEmail)
+            return ([], .awaitingEmail, "该订阅暂无 RSS 地址")
+        }
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(from: url)
+        } catch {
+            return ([], .unknown, "网络失败：\(error.localizedDescription)")
+        }
+        if let http = response as? HTTPURLResponse {
+            if http.statusCode == 404 {
+                return ([], .notFound, "该源返回 HTTP 404，源地址不存在或已失效")
+            }
+            if !(200..<300).contains(http.statusCode) {
+                return ([], .unknown, "该源返回 HTTP \(http.statusCode)")
+            }
         }
         do {
-            let (data, response) = try await session.data(from: url)
-            if let http = response as? HTTPURLResponse, http.statusCode == 404 {
-                return ([], .notFound)
-            }
-            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                return ([], .unknown)
-            }
             let papers = try parser.parse(data, sourceTitle: subscription.title, sourceType: subscription.sourceType)
             let status: FeedStatus = (response as? HTTPURLResponse)?.url != url ? .redirected : .active
-            return (Deduplication.deduplicate(papers).sorted(by: { ($0.publishedAt ?? .distantPast) > ($1.publishedAt ?? .distantPast) }), status)
+            let sorted = Deduplication.deduplicate(papers)
+                .sorted(by: { ($0.publishedAt ?? .distantPast) > ($1.publishedAt ?? .distantPast) })
+            if sorted.isEmpty {
+                return ([], status, "该源本次未返回任何文章")
+            }
+            return (sorted, status, nil)
+        } catch let feedError as FeedError {
+            return ([], .unknown, feedError.chineseDescription)
         } catch {
-            return ([], .unknown)
+            return ([], .unknown, "解析失败：\(error.localizedDescription)")
         }
     }
 }

@@ -10,10 +10,10 @@ enum SampleData {
     static let collections: [Collection] = []
 
     /// 出厂空白：无预设订阅。
-    static var subscriptions: [Subscription] = []
+    static let subscriptions: [Subscription] = []
 
     /// 出厂空白：无示例论文。
-    static var todayPapers: [Paper] = []
+    static let todayPapers: [Paper] = []
 
     /// 出厂空白：无预设关键词簇，用户自行定义。
     static let keywordClusters: [KeywordCluster] = []

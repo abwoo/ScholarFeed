@@ -47,6 +47,12 @@ final class AppState {
     var isRefreshing = false
     var lastRefreshDate: Date?
 
+    /// Reason the last refresh came back empty, in Chinese (nil when the
+    /// last refresh returned papers or nothing was attempted). Today shows
+    /// this in its empty state when subscriptions exist, so a failed or
+    /// empty pull is explained instead of a silent "暂无今日论文".
+    var lastRefreshError: String?
+
     /// 真实数据判断：有真实论文，或至少有用户添加的订阅。
     /// 不再用 lastRefreshDate == nil 当假数据标志——一次空拉取
     /// 不应把空白伪装成已有数据，也不应把有订阅无论文说成无数据。
@@ -97,40 +103,90 @@ final class AppState {
 
     /// Refresh from real subscriptions only. Never invents papers.
     /// 无订阅时直接返回，保持空白；后端已配置时走 APIClient.fetchToday()，
-    /// 否则本地 RSS 直拉各订阅的 feedURL；拉不到（失败或全部为空）就
-    /// 保持现有内容——出厂为空即保持空，不编数据，不伪造刷新时间。
+    /// 后端失败时回退本地 RSS 直拉（不再直接 return）；否则本地 RSS 直拉
+    /// 各订阅的 feedURL；拉不到（失败或全部为空）就保持现有内容——出厂为
+    /// 空即保持空，不编数据，不伪造刷新时间——但把原因写进
+    /// `lastRefreshError`，Today 的空状态会显示它。
+    ///
+    /// - Parameter force: true 跳过 5 分钟节流（下拉刷新、OPML 导入后、
+    ///   AddFeed 添加后用）；false 时 5 分钟内已成功刷新过且已有论文就
+    ///   跳过，todayPapers 为空时不节流（空状态每次出现都应重试）。
     @MainActor
-    func refreshToday() async {
+    func refreshToday(force: Bool = false) async {
         guard !isRefreshing else { return }
-        guard !subscriptions.isEmpty else { return }
+        guard !subscriptions.isEmpty else {
+            lastRefreshError = nil
+            return
+        }
+        if !force, !todayPapers.isEmpty,
+           let last = lastRefreshDate, Date().timeIntervalSince(last) < 5 * 60 {
+            return
+        }
         isRefreshing = true
         defer { isRefreshing = false }
         if !backendBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             do {
                 let digest = try await APIClient(baseURLString: backendBaseURL).fetchToday()
-                todayPapers = digest.papers
-                lastRefreshDate = Date()
-                publishTodayDigest()
+                if digest.papers.isEmpty {
+                    lastRefreshError = "后端本次未返回任何论文。"
+                } else {
+                    todayPapers = digest.papers
+                    lastRefreshDate = Date()
+                    lastRefreshError = nil
+                    publishTodayDigest()
+                }
             } catch {
-                // 拉不到就保持现有内容，不编数据。
+                // 后端失败不再直接 return：回退本地 RSS 直拉；本地也拉空
+                // 时原因里会同时写清后端失败与本地各源的情况。
+                await refreshLocally(backendFailure: error.localizedDescription)
             }
             return
         }
+        await refreshLocally()
+    }
+
+    /// Local RSS pull of every non-paused subscription that has a feedURL.
+    /// Paused subscriptions and tracker-only ones (DOI/keyword, no feedURL)
+    /// are skipped, never counted as failures. Only replaces todayPapers
+    /// when real papers came back, so a failed pull never wipes the digest.
+    private func refreshLocally(backendFailure: String? = nil) async {
         let client = RSSClient()
         var all: [Paper] = []
+        var failures: [String] = []
+        var attempted = 0
         for subscription in subscriptions {
+            guard !subscription.isPaused, subscription.feedURL != nil else { continue }
+            attempted += 1
             let result = await client.fetchFeed(subscription)
             all.append(contentsOf: result.papers)
+            // Only real failures are listed per source: a healthy feed
+            // that simply returned zero items is not a failure.
+            if let error = result.error,
+               result.status != .active, result.status != .redirected {
+                failures.append("\(subscription.title)：\(error)")
+            }
         }
         let fetched = Deduplication.deduplicate(all)
             .sorted(by: { ($0.publishedAt ?? .distantPast) > ($1.publishedAt ?? .distantPast) })
-        // 只在拉到真实论文时替换；一次全部拉空不清空已有真实论文，
-        // 避免网络失败把日报抹掉；出厂为空时仍保持空。
         if !fetched.isEmpty {
             todayPapers = fetched
             lastRefreshDate = Date()
+            lastRefreshError = failures.isEmpty
+                ? nil
+                : "部分源拉取失败：\(failures.joined(separator: "；"))。"
             publishTodayDigest()
+            return
         }
+        var reason = "已订阅 \(attempted) 个源，本次未拉到论文"
+        if failures.isEmpty {
+            reason += "：各源均未返回新文章。"
+        } else {
+            reason += "：\(failures.joined(separator: "；"))。"
+        }
+        if let backendFailure {
+            reason = "后端拉取失败（\(backendFailure)），已回退本地拉取；\(reason)"
+        }
+        lastRefreshError = reason
     }
 
     /// Publish today's digest to the App Group store the Today widget reads

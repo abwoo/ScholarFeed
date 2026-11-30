@@ -95,7 +95,8 @@ iOS/
 
 - **用户已在 Mac 上编译通过（2026-11-30）**：用户下载 GitHub 版本、解压后在自己电脑上跑通并装到手机，编译无 bug；其 9 处 Xcode 修复（SwiftData import、Translation 新写法、日期格式、`nonisolated`、Sendable、Info.plist、Widget plist）已原样合并进本仓库，另有 `ScholarFeed.xcodeproj`（project.pbxproj 与共享 scheme）一并入库。
 - **本机（Linux）未编译验证**：本机无 `swiftc` / `xcodebuild`，只做静态检查（括号平衡、引用存在性）。2026-11-30 真机反馈轮的改动（空白交付、分类自建/删除、OPML 导入修通、已保存检索、Library 详情页）同样只做了静态检查，需用户在 Mac 上重新编译 + 真机复核。
-- 真机复核清单：空状态 → 导入自己的 OPML 文件 → 新建分类、删订阅 → 点“值得精读”进 Reader → Library 四项点进详情 → 搜索里保存/删除检索。
+- **真机反馈第二轮（2026-11-30，只做静态检查，未编译）**：新建分类提示词删示例、分类折叠/展开（@AppStorage Data + JSON 存 `Set<UUID>`）、订阅详情页新建（`SubscriptionDetailView.swift`，已进 `project.pbxproj`）并打通拉取全链路、Today 出现时自动刷新 + 后端失败回退本地 RSS + `lastRefreshError` 中文原因、保存检索后清空搜索框；`RSSClient.fetchFeed` 签名改为 `(papers:status:error:)`；用户 4 处 Xcode 修复（`SampleData` static let、`AddFeedView` import SwiftData、`FeedsView` opmlExportContentType 加 nonisolated、`SearchView` savedSearches 改 @AppStorage Data + JSON）已原样合并，未覆盖。需用户在 Mac 上重新编译 + 真机复核。
+- 真机复核清单：空状态 → 导入自己的 OPML 文件 → 新建分类、删订阅 → 点“值得精读”进 Reader → Library 四项点进详情 → 搜索里保存/删除检索。第二轮追加：新建分类提示词无示例 → 点分类行头部折叠/展开、重启后保持 → 点任一订阅进详情页看文章、点文章进 Reader、刷新按钮 → 订阅后回 Today 应自动出文章、失败时空状态显示中文原因 → 搜索里保存一个检索，保存后列表立即可见。
 
 ## 遗留问题
 
