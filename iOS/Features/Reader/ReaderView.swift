@@ -1,6 +1,5 @@
 import SwiftUI
 import SwiftData
-import PDFKit
 import SafariServices
 @preconcurrency import Translation
 
@@ -14,27 +13,51 @@ import SafariServices
 /// - AI summary always carries its basis label ("基于摘要" vs "基于全文")
 ///   and is never shown when the backend has not actually produced one.
 /// - No DOI is ever invented: the DOI row only appears when paper.doi != nil.
+///
+/// 真机反馈轮（2026-11-30）修掉的四项，根因见各处注释：
+/// 1. 一直转：摘要加载无超时、无失败态、无重试；`.task` 无 id，
+///    每次视图重建都可能重跑。现摘要/AI/PDF/下载各管各的加载态，
+///    摘要 20 秒超时 + 失败中文原因 + 重试按钮，`.task(id: paper.id)`
+///    每篇文章只触发一次。
+/// 2. 标题/摘要没封装：标题区、元信息区、摘要区拆进
+///    ReaderComponents.swift（PaperHeaderView / PaperMetaView /
+///    AbstractView），缺字段有兜底（“作者未知”“日期未知”“暂无摘要”），
+///    长文本换行不截断、支持选中。
+/// 3. ••• 菜单没反应：原来根本没有 ••• 菜单，三个操作是正文下方
+///    的内联按钮，且各有静默失败路径（下载无 PDF 时直接 return、
+///    PDF 的 sheet 在 URL 为空时是空白页、Safari 的 sheet 同理）。
+///    现工具栏有真的 ••• 菜单，每个操作先校验、再执行，
+///    不可用时弹中文原因；下载有进度、完成/失败都有提示。
+/// 4. 高亮与笔记乱：原来摘录只能手打（正文不可选中）、笔记只能
+///    建不能改不能删、保存 `try?` 静默吞错；`PaperNote` 模型存在
+///    但无任何 UI 与 Store 引用，整篇笔记根本不存在。现拆成
+///    HighlightRowView / HighlightEditorView / PaperNoteEditorView，
+///    摘录与笔记分开展示、可编辑、可删除，全部走 SwiftData
+///    （StoredHighlight / StoredPaperNote），保存失败会报错。
 struct ReaderView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
-    @Query private var storedHighlights: [StoredHighlight]
+    @Query(sort: [SortDescriptor(\StoredHighlight.createdAt, order: .forward)])
+    private var storedHighlights: [StoredHighlight]
+    @Query private var storedNotes: [StoredPaperNote]
 
     var paper: Paper
 
     @State private var isShowingPDF = false
+    @State private var pdfURLToShow: URL?
     @State private var isDownloading = false
-    @State private var downloadMessage: String?
-    @State private var newHighlightText = ""
-    @State private var newHighlightNote = ""
+    @State private var noticeMessage: String?
     @State private var isAddingHighlight = false
+    @State private var editingHighlight: Highlight?
+    @State private var highlightPendingDelete: Highlight?
+    @State private var noteText = ""
+    @State private var noteSaveMessage: String?
     @State private var translatedAbstract: String?
     @State private var translationError: String?
     @State private var isTranslating = false
     @State private var translationConfig: TranslationSession.Configuration?
-    @State private var paperSummary: PaperSummary?
-    @State private var isLoadingSummary = false
-    @State private var summaryError: String?
+    @State private var summaryState: SummaryState = .idle
     // AI 解读（2026-11-30，A 组）：只手动触发。点“AI 解读”才跑，没点
     // 不跑、不自动、不后台跑；结果按论文 id + 引擎缓存进 UserDefaults，
     // 重复点开直接读缓存，不重复调用、不重复花钱。
@@ -47,11 +70,26 @@ struct ReaderView: View {
     @State private var isShowingSafari = false
     @State private var safariURL: URL?
 
+    /// 摘要加载分开的状态机：正文、摘要、AI 解读各管各的，
+    /// 一个卡住不拖垮整页。
+    private enum SummaryState {
+        case idle
+        case loading
+        case loaded(PaperSummary)
+        case failed(String)
+    }
+
     /// The article itself (not an export): DOI first, else the PDF / feed
     /// link. Nil when the paper has neither — nothing is invented.
+    /// DOI 先做路径百分号编码：含空格等非法字符的 DOI 原先会让
+    /// `URL(string:)` 返回 nil，静默跌回 pdfUrl，甚至两个都没有时
+    /// “打开原文”直接消失。
     private var articleURL: URL? {
-        if let doi = paper.doi, !doi.isEmpty, let url = URL(string: "https://doi.org/\(doi)") {
-            return url
+        if let doi = paper.doi, !doi.isEmpty {
+            let encoded = doi.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? doi
+            if let url = URL(string: "https://doi.org/\(encoded)") {
+                return url
+            }
         }
         return paper.pdfUrl
     }
@@ -60,19 +98,34 @@ struct ReaderView: View {
         storedHighlights.filter { $0.paperID == paper.id }.map { $0.toHighlight() }
     }
 
+    private var paperNote: StoredPaperNote? {
+        storedNotes.first { $0.paperID == paper.id }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    header
-                    if let abstract = paper.abstract, !abstract.isEmpty {
-                        abstractSection(abstract)
-                    }
-                    metadataSection
+                    PaperHeaderView(paper: paper)
+                    AbstractView(
+                        abstract: paper.abstract,
+                        translatedAbstract: translatedAbstract,
+                        translationError: translationError,
+                        isTranslating: isTranslating,
+                        onTranslate: { triggerTranslation() }
+                    )
+                    PaperMetaView(paper: paper)
                     aiSummarySection
                     aiInterpretationSection
                     actionsSection
                     highlightsSection
+                    PaperNoteEditorView(
+                        noteText: $noteText,
+                        hasSavedNote: paperNote != nil,
+                        saveMessage: noteSaveMessage,
+                        onSave: { savePaperNote() },
+                        onDelete: { deletePaperNote() }
+                    )
                 }
                 .padding()
             }
@@ -86,28 +139,86 @@ struct ReaderView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
+                    // 真正的 ••• 菜单：离线下载 / 阅读 PDF / 打开原文
+                    // 原先不存在，用户在页里找不到入口；三个操作也
+                    // 各有静默失败路径，现每个都先校验再执行。
+                    Menu {
+                        Button {
+                            requestDownload()
+                        } label: {
+                            Label(localPDFURL == nil ? "离线下载" : "已下载，可离线阅读", systemImage: "arrow.down.circle")
+                        }
+                        .disabled(isDownloading)
+                        Button {
+                            requestOpenPDF()
+                        } label: {
+                            Label("阅读 PDF", systemImage: "doc.richtext")
+                        }
+                        Button {
+                            requestOpenOriginal()
+                        } label: {
+                            Label("打开原文", systemImage: "safari")
+                        }
+                        if localPDFURL != nil {
+                            Button("删除已下载的 PDF", role: .destructive) {
+                                deleteDownloadedPDF()
+                            }
+                        }
+                    } label: {
+                        Label("更多操作", systemImage: "ellipsis.circle")
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { dismiss() }
                 }
             }
             .sheet(isPresented: $isShowingPDF) {
-                if let pdfURL = localPDFURL ?? paper.pdfUrl {
-                    PDFReaderSheet(url: pdfURL, title: paper.title)
+                if let pdfURLToShow {
+                    PDFReaderSheet(url: pdfURLToShow, title: paper.title)
+                } else {
+                    // 防御：正常流程下 requestOpenPDF 已校验，不会走到
+                    // 这里；但 sheet 再也不许是空白页。
+                    Text("没有可打开的 PDF。")
                 }
             }
             .sheet(isPresented: $isShowingSafari) {
                 if let safariURL {
                     SafariView(url: safariURL)
                         .ignoresSafeArea()
+                } else {
+                    Text("原文链接无效，无法打开。")
                 }
             }
-            .alert("下载", isPresented: Binding(get: { downloadMessage != nil }, set: { if !$0 { downloadMessage = nil } })) {
-                Button("好", role: .cancel) { downloadMessage = nil }
+            .sheet(isPresented: $isAddingHighlight) {
+                HighlightEditorView(initialText: "", initialNote: "") { text, note in
+                    saveHighlight(text: text, note: note)
+                } onCancel: {
+                    isAddingHighlight = false
+                }
+            }
+            .sheet(item: $editingHighlight) { highlight in
+                HighlightEditorView(initialText: highlight.text, initialNote: highlight.note ?? "") { text, note in
+                    updateHighlight(highlight, text: text, note: note)
+                } onCancel: {
+                    editingHighlight = nil
+                }
+            }
+            .alert("提示", isPresented: Binding(get: { noticeMessage != nil }, set: { if !$0 { noticeMessage = nil } })) {
+                Button("好", role: .cancel) { noticeMessage = nil }
             } message: {
-                Text(downloadMessage ?? "")
+                Text(noticeMessage ?? "")
+            }
+            .confirmationDialog("删除这条高亮？", isPresented: Binding(get: { highlightPendingDelete != nil }, set: { if !$0 { highlightPendingDelete = nil } })) {
+                Button("删除", role: .destructive) {
+                    if let highlight = highlightPendingDelete { deleteHighlight(highlight) }
+                    highlightPendingDelete = nil
+                }
+                Button("取消", role: .cancel) { highlightPendingDelete = nil }
             }
             .onAppear {
                 appState.recordRead(paper)
                 loadCachedInterpretation()
+                if let saved = paperNote?.body { noteText = saved }
             }
             .confirmationDialog("选择解读引擎", isPresented: $isShowingEnginePicker, titleVisibility: .visible) {
                 ForEach(AIConfigStore.load().enabledEngines, id: \.self) { engine in
@@ -119,7 +230,7 @@ struct ReaderView: View {
             } message: {
                 Text("设备端只做短摘要与关键点；通用 API 模型做结构化深讲。")
             }
-            .task { await loadSummary() }
+            .task(id: paper.id) { await loadSummary() }
             .translationTask(translationConfig) { session in
                 let textToTranslate = await MainActor.run { () -> String? in
                     guard let abstract = paper.abstract, !abstract.isEmpty else { return nil }
@@ -146,94 +257,26 @@ struct ReaderView: View {
 
     // MARK: - Sections
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            // Cover image, RSS only (Paper.imageURL). A missing or failed
-            // image renders nothing — no placeholder, no broken frame.
-            if let imageURL = paper.imageURL {
-                AsyncImage(url: imageURL) { phase in
-                    if case .success(let image) = phase {
-                        image.resizable().scaledToFill()
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 180)
-                            .clipped()
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-                }
-            }
-            Text(paper.title).font(SFFont.paperTitleLarge)
-            if !paper.authors.isEmpty {
-                Text(paper.authors.map(\.displayName).joined(separator: ", "))
-                    .font(.subheadline).foregroundStyle(.secondary)
-            }
-            HStack(spacing: 8) {
-                if let journal = paper.journal { Text(journal).font(SFFont.journal) }
-                if let date = paper.publishedAt {
-                    Text(date, style: .date).font(.caption).foregroundStyle(.secondary)
-                }
-                if paper.openAccess { Text("Open Access").font(.caption.weight(.semibold)) }
-            }
-            if !paper.keywords.isEmpty {
-                KeywordChipRow(keywords: paper.keywords)
-            }
-        }
-    }
-
-    private func abstractSection(_ abstract: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("摘要").font(.headline)
-            Text(abstract).font(SFFont.abstract)
-            if let translated = translatedAbstract {
-                Divider()
-                Text("中文翻译（系统翻译）").font(.headline)
-                Text(translated).font(SFFont.abstract)
-            }
-            if let translationError {
-                Text(translationError).font(.caption).foregroundStyle(.secondary)
-            }
-            Button {
-                triggerTranslation()
-            } label: {
-                Label(isTranslating ? "翻译中…" : "翻译摘要（英 → 中）", systemImage: "translate")
-            }
-            .buttonStyle(.bordered)
-            .disabled(isTranslating)
-        }
-    }
-
-    private var metadataSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("元数据").font(.headline)
-            LabeledContent("来源", value: "\(paper.source) · \(paper.sourceType.displayName)")
-            if let doi = paper.doi, let doiURL = URL(string: "https://doi.org/\(doi)") {
-                Link("DOI: \(doi)", destination: doiURL)
-            }
-            if let pmid = paper.pmid, let pubmedURL = URL(string: "https://pubmed.ncbi.nlm.nih.gov/\(pmid)/") {
-                Link("PubMed: \(pmid)", destination: pubmedURL)
-            }
-            if let arxivId = paper.arxivId, let arxivURL = URL(string: "https://arxiv.org/abs/\(arxivId)") {
-                Link("arXiv: \(arxivId)", destination: arxivURL)
-            }
-            if paper.doi == nil && paper.pmid == nil && paper.arxivId == nil {
-                Text("未提供 DOI / PMID / arXiv 编号。").font(.caption).foregroundStyle(.secondary)
-            }
-        }
-    }
-
     // Extractive summary from GET /api/v1/papers/{id}/summary (B group,
     // 2026-11-30): abstract-only, sentences copied from the abstract, no
     // external LLM, nothing invented. Any failure -- backend unconfigured,
     // paper not found (404), no abstract -- shows "摘要暂不可用" and
     // nothing else. The basis picker is gone on purpose: the endpoint is
     // abstract-only, so offering "基于全文" would be a lie.
+    //
+    // 真机反馈轮：加载态独立（`summaryState`），20 秒超时，失败给
+    // 中文原因 + 重试按钮，不再无限转圈。
     private var aiSummarySection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("AI 摘要").font(.headline)
             AISummaryProvenanceLabel()
-            if isLoadingSummary {
+            switch summaryState {
+            case .idle:
+                Text("摘要尚未加载。").font(.caption).foregroundStyle(.secondary)
+            case .loading:
                 ProgressView("正在生成摘要…")
                     .font(.caption)
-            } else if let summary = paperSummary {
+            case .loaded(let summary):
                 summaryRow(label: "研究问题", text: summary.researchQuestion)
                 summaryRow(label: "方法", text: summary.method)
                 summaryRow(label: "结果", text: summary.result)
@@ -241,8 +284,10 @@ struct ReaderView: View {
                 Text("抽取式摘要，仅复用摘要中的原句，未读全文，不调用外部模型。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            } else if let summaryError {
-                Text(summaryError).font(.caption).foregroundStyle(.secondary)
+            case .failed(let reason):
+                Text(reason).font(.caption).foregroundStyle(.secondary)
+                Button("重试") { Task { await loadSummary() } }
+                    .buttonStyle(.bordered)
             }
         }
     }
@@ -370,51 +415,47 @@ struct ReaderView: View {
         }
     }
 
+    /// 摘要加载：20 秒超时，失败给中文原因 + 重试入口。
+    /// 未配置后端时直接失败态（不是无限转圈）；`.task(id: paper.id)`
+    /// 保证每篇文章只触发一次，视图重建不重跑。
     private func loadSummary() async {
         guard !appState.backendBaseURL.isEmpty else {
-            summaryError = "摘要暂不可用"
+            summaryState = .failed("摘要暂不可用：未配置后端。可在设置里填写后端地址，或直接阅读上方摘要。")
             return
         }
         let client = APIClient(baseURLString: appState.backendBaseURL)
         guard client.isConfigured else {
-            summaryError = "摘要暂不可用"
+            summaryState = .failed("摘要暂不可用：后端地址无效，请在设置里检查。")
             return
         }
-        isLoadingSummary = true
-        defer { isLoadingSummary = false }
+        summaryState = .loading
         do {
-            if let summary = try await client.fetchPaperSummary(id: paper.id),
-               summary.hasAbstract, !summary.isEmpty {
-                paperSummary = summary
+            let summary = try await withTimeout(seconds: 20) {
+                try await client.fetchPaperSummary(id: paper.id)
+            }
+            if let summary, summary.hasAbstract, !summary.isEmpty {
+                summaryState = .loaded(summary)
             } else {
-                summaryError = "摘要暂不可用"
+                summaryState = .failed("摘要暂不可用：这篇论文没有摘要可供抽取。")
             }
         } catch {
-            summaryError = "摘要暂不可用"
+            summaryState = .failed("摘要加载失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)")
         }
     }
 
     private var actionsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("操作").font(.headline)
-            HStack(spacing: 12) {
-                Button("阅读 PDF") { isShowingPDF = true }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(paper.pdfUrl == nil && localPDFURL == nil)
-                Button(isDownloading ? "下载中…" : "离线下载") {
-                    Task { await downloadPDF() }
-                }
-                .buttonStyle(.bordered)
-                .disabled(paper.pdfUrl == nil || isDownloading)
+            if isDownloading {
+                ProgressView("正在下载 PDF…")
+                    .font(.caption)
+            } else if localPDFURL != nil {
+                Text("已下载，可离线阅读。").font(.caption).foregroundStyle(.secondary)
+            } else if paper.pdfUrl == nil {
+                Text("这篇论文没有提供 PDF，无法离线下载或阅读 PDF。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if articleURL != nil {
-                Button {
-                    safariURL = articleURL
-                    isShowingSafari = true
-                } label: {
-                    Label("打开原文", systemImage: "safari")
-                }
-                .buttonStyle(.bordered)
                 if let articleURL {
                     // Secondary option: leave the app for the system browser.
                     Link("在 Safari 中打开", destination: articleURL)
@@ -429,12 +470,6 @@ struct ReaderView: View {
                 // Share the article itself (title + original link), not
                 // just a citation export.
                 ShareLink("分享文章", item: articleURL, subject: Text(paper.title), message: Text(paper.title))
-            }
-            if localPDFURL != nil {
-                Button("删除已下载的 PDF", role: .destructive) {
-                    deleteDownloadedPDF()
-                }
-                .buttonStyle(.bordered)
             }
             HStack(spacing: 12) {
                 ShareLink("导出 BibTeX", item: bibTeX(for: paper))
@@ -455,35 +490,21 @@ struct ReaderView: View {
                 Spacer()
                 Button("添加") { isAddingHighlight = true }
             }
-            if highlights.isEmpty && !isAddingHighlight {
-                Text("暂无高亮。").font(.caption).foregroundStyle(.secondary)
+            if highlights.isEmpty {
+                Text("暂无高亮。在摘要里长按选中文字、复制后点“添加”，从剪贴板粘贴为摘录。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             ForEach(highlights) { highlight in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("“\(highlight.text)”").font(.body)
-                    if let note = highlight.note, !note.isEmpty {
-                        Text(note).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                .padding(12)
-                .background(SFColor.tertiaryBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-            if isAddingHighlight {
-                TextField("摘录文字", text: $newHighlightText, axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
-                TextField("笔记（可选）", text: $newHighlightNote, axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
-                HStack {
-                    Button("保存") { saveHighlight() }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(newHighlightText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("取消", role: .cancel) { isAddingHighlight = false }
-                }
+                HighlightRowView(
+                    highlight: highlight,
+                    onEdit: { editingHighlight = highlight },
+                    onDelete: { highlightPendingDelete = highlight }
+                )
             }
         }
     }
 
-    // MARK: - Actions
+    // MARK: - Actions（••• 菜单入口：先校验，再执行，不可用就明说）
 
     private var localPDFURL: URL? {
         let fileName = Deduplication.normalisedTitle(paper.title) + ".pdf"
@@ -493,12 +514,29 @@ struct ReaderView: View {
         return url
     }
 
-    private func downloadPDF() async {
-        guard let remote = paper.pdfUrl else { return }
+    /// 离线下载：无 PDF 时直接给中文原因（原先 `guard` 失败就
+    /// `return`，看起来像点了没反应）；下载 60 秒超时，慢时有
+    /// “正在下载 PDF…”进度，成功/失败都弹提示。
+    private func requestDownload() {
+        guard let remote = paper.pdfUrl else {
+            noticeMessage = "这篇论文没有提供 PDF，无法离线下载。"
+            return
+        }
+        if localPDFURL != nil {
+            noticeMessage = "已经下载过了，可离线阅读。"
+            return
+        }
+        Task { await downloadPDF(from: remote) }
+    }
+
+    private func downloadPDF(from remote: URL) async {
         isDownloading = true
         defer { isDownloading = false }
         do {
-            let (tempURL, _) = try await URLSession.shared.download(from: remote)
+            let tempURL = try await withTimeout(seconds: 60) {
+                let (temp, _) = try await URLSession.shared.download(from: remote)
+                return temp
+            }
             let fileName = Deduplication.normalisedTitle(paper.title) + ".pdf"
             let destination = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
                 .appendingPathComponent(fileName)
@@ -507,10 +545,36 @@ struct ReaderView: View {
             }
             try FileManager.default.moveItem(at: tempURL, to: destination)
             appState.downloadedPaperIDs.insert(paper.id)
-            downloadMessage = "已下载，可离线阅读。"
+            noticeMessage = "已下载，可离线阅读。"
         } catch {
-            downloadMessage = "下载失败：\(error.localizedDescription)"
+            noticeMessage = "下载失败：\((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)"
         }
+    }
+
+    /// 阅读 PDF：无 PDF 时给中文原因；有 PDF 才 present sheet，
+    /// 且 sheet 一定带 URL（原先 URL 为空时 sheet 是空白页）。
+    private func requestOpenPDF() {
+        guard let pdfURL = localPDFURL ?? paper.pdfUrl else {
+            noticeMessage = "这篇论文没有提供 PDF。"
+            return
+        }
+        pdfURLToShow = pdfURL
+        isShowingPDF = true
+    }
+
+    /// 打开原文：URL 为空或 scheme 非 http(s) 时给中文原因
+    /// （原先静默失败）；有效时用应用内 SafariView 打开。
+    private func requestOpenOriginal() {
+        guard let url = articleURL else {
+            noticeMessage = "这篇论文没有原文链接。"
+            return
+        }
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            noticeMessage = "原文链接无效，无法打开。"
+            return
+        }
+        safariURL = url
+        isShowingSafari = true
     }
 
     /// Deletes the downloaded PDF file and drops the paper from the
@@ -522,20 +586,56 @@ struct ReaderView: View {
             try? FileManager.default.removeItem(at: documents.appendingPathComponent(fileName))
         }
         appState.downloadedPaperIDs.remove(paper.id)
-        downloadMessage = "已删除下载的 PDF。"
+        noticeMessage = "已删除下载的 PDF。"
     }
 
-    private func saveHighlight() {
-        let highlight = Highlight(
-            paperID: paper.id,
-            text: newHighlightText.trimmingCharacters(in: .whitespacesAndNewlines),
-            note: newHighlightNote.isEmpty ? nil : newHighlightNote
-        )
+    // MARK: - Highlights & notes（全部走 SwiftData，保存失败会报错）
+
+    private func saveHighlight(text: String, note: String?) {
+        let highlight = Highlight(paperID: paper.id, text: text, note: note)
         modelContext.insert(StoredHighlight(highlight: highlight))
-        try? modelContext.save()
-        newHighlightText = ""
-        newHighlightNote = ""
-        isAddingHighlight = false
+        do {
+            try modelContext.save()
+            isAddingHighlight = false
+        } catch {
+            noticeMessage = "高亮保存失败：\(error.localizedDescription)，请重试。"
+        }
+    }
+
+    private func updateHighlight(_ highlight: Highlight, text: String, note: String?) {
+        if Store.updateHighlight(id: highlight.id, text: text, note: note, in: modelContext) {
+            editingHighlight = nil
+        } else {
+            noticeMessage = "高亮更新失败：找不到这条高亮，请重试。"
+        }
+    }
+
+    private func deleteHighlight(_ highlight: Highlight) {
+        if !Store.deleteHighlight(id: highlight.id, in: modelContext) {
+            noticeMessage = "高亮删除失败：找不到这条高亮，请重试。"
+        }
+    }
+
+    private func savePaperNote() {
+        let body = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else {
+            noteSaveMessage = "笔记为空，无需保存。"
+            return
+        }
+        if Store.savePaperNote(PaperNote(paperID: paper.id, body: body), in: modelContext) {
+            noteSaveMessage = "笔记已保存，重启后还在。"
+        } else {
+            noteSaveMessage = "笔记保存失败，请重试。"
+        }
+    }
+
+    private func deletePaperNote() {
+        if Store.deletePaperNote(paperID: paper.id, in: modelContext) {
+            noteText = ""
+            noteSaveMessage = "笔记已删除。"
+        } else {
+            noteSaveMessage = "笔记删除失败，请重试。"
+        }
     }
 
     private func triggerTranslation() {
@@ -595,39 +695,4 @@ private struct SafariView: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context) {}
-}
-
-// MARK: - PDFKit sheet
-
-private struct PDFReaderSheet: View {
-    var url: URL
-    var title: String
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            PDFKitView(url: url)
-                .navigationTitle(title)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("完成") { dismiss() }
-                    }
-                }
-        }
-    }
-}
-
-private struct PDFKitView: UIViewRepresentable {
-    var url: URL
-
-    func makeUIView(context: Context) -> PDFView {
-        let view = PDFView()
-        view.autoScales = true
-        view.displayMode = .singlePageContinuous
-        view.document = PDFDocument(url: url)
-        return view
-    }
-
-    func updateUIView(_ uiView: PDFView, context: Context) {}
 }

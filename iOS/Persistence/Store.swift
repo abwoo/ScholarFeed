@@ -210,6 +210,28 @@ final class StoredHighlight {
     }
 }
 
+/// One article-level note per paper (真机反馈轮 2026-11-30：`PaperNote`
+/// 模型一直在 Models.swift 里，但从未有对应的 @Model、Store 方法
+/// 或 UI，整篇笔记功能根本不存在）。`paperID` 唯一：一篇文章
+/// 只有一条笔记，重复保存是更新不是新增。新增模型类型走
+/// SwiftData 轻量迁移（新表，无旧行要迁）。
+@Model
+final class StoredPaperNote {
+    @Attribute(.unique) var paperID: String
+    var body: String
+    var updatedAt: Date
+
+    init(note: PaperNote) {
+        self.paperID = note.paperID
+        self.body = note.body
+        self.updatedAt = note.updatedAt
+    }
+
+    func toPaperNote() -> PaperNote {
+        PaperNote(paperID: paperID, body: body, updatedAt: updatedAt)
+    }
+}
+
 /// Small data-access helpers used by the views. The views themselves use
 /// `@Query` where a live list is needed; these helpers cover one-shot
 /// upserts (refresh, OPML import) from background tasks.
@@ -554,6 +576,88 @@ enum Store {
         let subscriptions = fetchSubscriptions(in: context)
         guard !collections.isEmpty || !subscriptions.isEmpty else { return nil }
         return (collections, subscriptions)
+    }
+
+    // MARK: - Highlights & paper notes (真机反馈轮 2026-11-30)
+    //
+    // 高亮原来只能新建：无编辑、无删除、保存 `try?` 静默吞错；
+    // 整篇笔记（PaperNote）则根本没有 Store 层。以下四个方法是
+    // Reader 的高亮/笔记编辑器调用的唯一写入口，全部返回是否
+    // 成功，失败时 UI 给中文原因而不是静默。
+
+    /// Updates one highlight's text / note. Returns false when no row
+    /// with that id exists (already deleted elsewhere).
+    @MainActor
+    @discardableResult
+    static func updateHighlight(id: UUID, text: String, note: String?, in context: ModelContext) -> Bool {
+        let descriptor = FetchDescriptor<StoredHighlight>(predicate: #Predicate { $0.id == id })
+        guard let row = try? context.fetch(descriptor).first else { return false }
+        row.text = text
+        row.note = note
+        do {
+            try context.save()
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Deletes one highlight. Returns false when no row with that id exists.
+    @MainActor
+    @discardableResult
+    static func deleteHighlight(id: UUID, in context: ModelContext) -> Bool {
+        let descriptor = FetchDescriptor<StoredHighlight>(predicate: #Predicate { $0.id == id })
+        guard let row = try? context.fetch(descriptor).first else { return false }
+        context.delete(row)
+        do {
+            try context.save()
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// The saved note for one paper, if any. One note per paper.
+    @MainActor
+    static func fetchPaperNote(paperID: String, in context: ModelContext) -> PaperNote? {
+        let descriptor = FetchDescriptor<StoredPaperNote>(predicate: #Predicate { $0.paperID == paperID })
+        return try? context.fetch(descriptor).first?.toPaperNote()
+    }
+
+    /// Saves (inserts or updates) one paper's note. Returns false only
+    /// when the save itself throws; callers surface that in Chinese.
+    @MainActor
+    @discardableResult
+    static func savePaperNote(_ note: PaperNote, in context: ModelContext) -> Bool {
+        let paperID = note.paperID
+        let descriptor = FetchDescriptor<StoredPaperNote>(predicate: #Predicate { $0.paperID == paperID })
+        if let row = try? context.fetch(descriptor).first {
+            row.body = note.body
+            row.updatedAt = note.updatedAt
+        } else {
+            context.insert(StoredPaperNote(note: note))
+        }
+        do {
+            try context.save()
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Deletes one paper's note. Returns false when there was no note.
+    @MainActor
+    @discardableResult
+    static func deletePaperNote(paperID: String, in context: ModelContext) -> Bool {
+        let descriptor = FetchDescriptor<StoredPaperNote>(predicate: #Predicate { $0.paperID == paperID })
+        guard let row = try? context.fetch(descriptor).first else { return false }
+        context.delete(row)
+        do {
+            try context.save()
+            return true
+        } catch {
+            return false
+        }
     }
 
     // MARK: - Subscription sync (2026-11-30, C group)

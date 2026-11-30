@@ -13,7 +13,7 @@
 | # | 事项 | 需要什么 | 闭合条件 |
 |---|---|---|---|
 | 1 | iOS 编译 | Mac + Xcode 26（`cd iOS && xcodegen generate`，需先 `brew install xcodegen`） | `⌘R` 跑起来、`⌘U` 跑通 iOS 测试（4 组）。**用户已在 Mac 上编过（2026-11-30），编译无 bug**，9 处修复已合并进仓库（含 `ScholarFeed.xcodeproj`）；本轮改动后需重新编译一次 |
-| 2 | iPhone 真机验证 | 真机 + 开发者账号（免费个人账号可先跑通调试） | 真机走查 Today → Feeds → Reader 全流程，确认 (14)；**并复核本轮真机反馈修复**：空状态 → 导 OPML → 建分类/删订阅 → 点“值得精读”进 Reader → Library 四项点进详情 → 搜索保存/删除检索；**再复核日常 RSS 审计轮**：加订阅 → 刷新 → 看未读 → 点文章 → 标已读 → 收藏 → 搜索 → 重启后检查（订阅/分类/已读/收藏/保存检索/折叠状态都在） |
+| 2 | iPhone 真机验证 | 真机 + 开发者账号（免费个人账号可先跑通调试） | 真机走查 Today → Feeds → Reader 全流程，确认 (14)；**并复核本轮真机反馈修复**：空状态 → 导 OPML → 建分类/删订阅 → 点“值得精读”进 Reader → Library 四项点进详情 → 搜索保存/删除检索；**再复核 Reader 真机反馈轮（2026-11-30，见 §4g）**：点文章进 Reader 看转圈与标题摘要 → 点 ••• 逐个试离线下载/阅读 PDF/打开原文 → 选中一段文字做高亮、写笔记、重启后检查还在不在；**再复核日常 RSS 审计轮**：加订阅 → 刷新 → 看未读 → 点文章 → 标已读 → 收藏 → 搜索 → 重启后检查（订阅/分类/已读/收藏/保存检索/折叠状态都在） |
 | 3 | `docker compose up` | 有 docker 的机器；`cp Infrastructure/.env.example Infrastructure/.env`（只填占位，不写真实 Key） | `docker compose up --build`，四服务（api / worker / postgres / redis）健康 |
 | 4 | 后端真实启动 + 建表懒加载验证 | 同 3；Postgres 就绪 | `curl localhost:8000/health` 200；`GET /feeds/` 200 且建表已由首次 DB 请求自动完成（`api/deps.py` 懒加载，只在 SQLite 上测过，Postgres 上须复核一次）；`seed_demo.py --write` 跑一次并核对入库 5 条 |
 | 5 | Celery beat 实跑 | 同 3；Redis 就绪 | beat 启动后 08:30 日报真实生成且 `Digest` 行入库；`poll_tier1` 每小时轮询有日志；`feed-health-6h` 每 6 小时扫一遍已启用订阅源并写 `FeedHealth`（2026-11-30 后端接线轮新增，可用 `POST /health/feeds/check` 手动触发验证） |
@@ -121,6 +121,16 @@ iOS 只做静态检查（括号平衡 + 引用核对；本机无 Xcode，未编�
 - `iOS/project.yml` 与已提交 `project.pbxproj` 漂移（真问题，已修）：Tests target 在 project.yml 里整包编 `Core/`、无任何排除，而 pbxproj 的 Tests Sources 阶段只编其中 9 个文件，刻意排除了 `AIConfig.swift` / `AIClient.swift` / `PluginRegistry.swift`。`AIConfig.swift` 引用 `KeychainHelper`（在 Persistence，不在 Tests target 里），`AIClient.swift` 依赖它——下次 `xcodegen generate` 会把两者加进测试包，测试包编译失败。修法：project.yml 的 Tests target 加 excludes（上述三文件）；Widgets 与 ShareExtension 的 excludes 也补上 `PluginRegistry.swift`，与 pbxproj 一致（扩展从不用插件，且 `Plugins.json` 不在扩展包内）。本机无 Xcode、未装 xcodegen，未能实际跑一次生成验证，只核对了 YAML 可解析与排除列表。
 - `Infrastructure/.env.example` 缺插件 Key 占位（小缺口，已修）：文档要求部署方用环境变量设 `EXA_API_KEY` / `ZOTERO_API_KEY`，但 `.env.example` 只列了其他 Key，未列这两项。补空占位行（无真实值）+ `ZOTERO_USER_ID`。
 - 文档过期项已同步修正：§7b 的“订阅库未实时同步（iOS 没有调用方）”与“返回滚动位置无显式保持代码”两条已移出本节——同步已有完整调用链（`POST /subscriptions/sync`，`AppState.syncSubscriptionsIfConfigured` 启动与每次刷新时跑，`Store.pushLocalChanges` / `pullRemoteChanges` / `syncSubscriptions`，`APIClient.syncSubscriptions`；见 `Documentation/sync.md`），滚动恢复已有显式代码（Today 与订阅详情页用 `lastOpenedPaperID` + `ScrollViewReader.scrollTo`，读完返回回到刚打开的那篇）。诚实范围：同步是启动/刷新时拉取合并，不是实时推送；同一 feed 在两端各建一份时不按 URL 合并（见 sync.md §7）；Library / Search / Feeds 列表仍靠 SwiftUI 默认保留，未加显式恢复。
+
+## 4g. Reader 真机反馈轮已修（2026-11-30，只做静态检查，需用户在 Mac 上重新编译 + 真机复核）
+
+用户在真机上试过新版：点进 Reader 有东西了，但一堆操作没反应。逐项先读代码找的根因：
+
+- 一直转：摘要加载（`loadSummary`）直接 `await` 后端请求，`APIClient.get` 用 `URLSession.shared`、请求上没设超时，挂起时只有无限转圈，无失败态、无重试；`.task` 无 id，视图重建可能重跑。修法：新 `withTimeout`（`ReaderComponents.swift`，任务组竞速）包住摘要（20 秒）、下载（60 秒）、PDF（30 秒）；摘要改 `SummaryState` 状态机（idle/loading/loaded/failed），失败给中文原因 + 重试按钮；`.task(id: paper.id)` 每篇只触发一次；摘要/AI 解读/PDF/下载加载态分开，一个卡住不拖垮整页。另：`PDFKitView` 原先在主线程同步 `PDFDocument(url:)` 拉远程 PDF，网络一慢整页卡死，链接失效时只剩空白页；现 `PDFReaderSheet` 先经 `URLSession` 下载（超时 + HTTP 状态检查）再 `PDFDocument(data:)`，加载中显示进度、失败显示中文原因 + 重试。
+- 标题/摘要没封装：原先标题/作者/日期/期刊是 `ReaderView.header` 内联 VStack，缺字段直接少一行（无作者、无期刊、无日期时留白乱），缺摘要时整个 section 不渲染，分不清“没有摘要”还是“没加载出来”。修法：拆成 `PaperHeaderView` / `PaperMetaView` / `AbstractView`（`ReaderComponents.swift`），兜底为“标题未知”“作者未知”“期刊未知”“日期未知”“暂无摘要”，长文本强制多行换行不截断，标题与摘要支持系统选中（`.textSelection(.enabled)`）。
+- ••• 菜单没反应：Reader 原先根本没有 ••• 菜单，三个操作是正文下方的内联按钮，且各有静默失败路径——下载无 PDF 时 `guard` 失败直接 `return`；PDF 的 sheet 在 URL 为空时是空白页；Safari 的 sheet 同理；DOI 含非法字符时 `URL(string:)` 返回 nil 静默跌回。修法：工具栏加真的 `ellipsis.circle` 菜单（离线下载/阅读 PDF/打开原文/删除已下载），每个操作先校验再执行（无 PDF、无原文链接、链接无效都弹中文原因）；DOI 先做路径百分号编码；下载有“正在下载 PDF…”进度，成功/失败都弹提示；两个 sheet 再也不许是空白页（无 URL 时显示中文原因）。三个操作仍保留在原内联区的是分享/导出 BibTeX/RIS 与 Zotero 说明，不再重复放下载/PDF/原文按钮。
+- 高亮与笔记乱：摘录只能手打（正文不可选中，选中建高亮的流程不存在）、笔记只能建不能改不能删、保存用 `try?` 静默吞错；`PaperNote` 模型在 `Models.swift` 里存在，但无任何 UI 与 Store 引用，整篇笔记功能根本不存在。修法：拆成 `HighlightRowView`（摘录与笔记分开展示、可编辑、可删除）/ `HighlightEditorView`（`TextEditor` 正常输入换行、占位文案、剪贴板粘贴入口——SwiftUI 读不到 Text 的选中文本，剪贴板是选中后建高亮的真实桥梁）/ `PaperNoteEditorView`；补 `StoredPaperNote`（`paperID` 唯一，一篇一条笔记）+ `Store.savePaperNote` / `deletePaperNote` / `fetchPaperNote` 与 `updateHighlight` / `deleteHighlight`，并注册进 `ScholarFeedApp` 的 Schema（轻量迁移，新表）；保存失败给中文原因。高亮仍走 SwiftData（`StoredHighlight`），重启后还在。
+- 回归测试：`Backend/tests/test_reader_static.py` 新增 9 个（括号平衡、超时/失败态/重试、组件与兜底、••• 菜单与校验文案、高亮笔记组件与编辑删除、笔记持久化、引用核对、禁令 grep）。全量 `./run_tests.sh` **282 passed**（原 273 + 新增 9），iOS 只做静态检查，未在本机编译（本机无 Xcode）。仍需用户真机复核：点文章进 Reader 看转圈与标题摘要 → 点 ••• 逐个试离线下载/阅读 PDF/打开原文 → 选中一段文字做高亮、写笔记、重启后检查还在不在（见 §1 第 2 行）。
 
 ## 7. 日常 RSS 对照审计（2026-11-30，4 组并行只读审计 + 4 组并行修复）
 
