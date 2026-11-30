@@ -17,6 +17,11 @@ settings:
     SWIFT_STRICT_CONCURRENCY: complete
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
+    # Pins $(DEVELOPMENT_LANGUAGE): Info.plist (all three targets) uses it
+    # for CFBundleDevelopmentRegion. Without this the value is only
+    # Xcode's implicit default and a fresh `xcodegen generate` leaves the
+    # region to chance.
+    DEVELOPMENT_LANGUAGE: en
 targets:
   ScholarFeed:
     type: application
@@ -40,17 +45,35 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: false
+        # Declared here as well as in Resources/Info.plist so a fresh
+        # `xcodegen generate` cannot silently drop them: the BGTask id
+        # must match ScholarFeedApp.backgroundRefreshTaskID exactly, and
+        # UIBackgroundModes fetch is what lets iOS deliver it.
+        BGTaskSchedulerPermittedIdentifiers:
+          - com.abwoo.scholarfeed.refresh
+        UIBackgroundModes:
+          - fetch
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.abwoo.scholarfeed
+        DEVELOPMENT_TEAM: 86D6K7A2LH
         INFOPLIST_FILE: Resources/Info.plist
         CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "iPhone Developer"
+        # App Groups (group.com.abwoo.scholarfeed) is shared by the main
+        # app, the widget and the Share Extension: the digest store and
+        # the pending-shared-URL handoff both go through it. The
+        # entitlements file is the capability — without it
+        # UserDefaults(suiteName:) returns nil and both features fail
+        # silently. Same group string in all three targets, by design.
+        CODE_SIGN_ENTITLEMENTS: Resources/ScholarFeed.entitlements
     dependencies:
       - target: ScholarFeedWidgets
       - target: ScholarFeedShareExtension
     scheme:
-      test:
-        gatherCoverageData: true
+      testTargets:
+        - ScholarFeedTests
+      gatherCoverageData: true
   ScholarFeedWidgets:
     type: app-extension
     platform: iOS
@@ -66,10 +89,13 @@ targets:
           - AIConfig.swift
           - AIClient.swift
           - PluginRegistry.swift
+          - Plugins.json
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.abwoo.scholarfeed.widgets
+        DEVELOPMENT_TEAM: 86D6K7A2LH
         INFOPLIST_FILE: Widgets/WidgetInfo.plist
+        CODE_SIGN_ENTITLEMENTS: Widgets/ScholarFeedWidgets.entitlements
   ScholarFeedShareExtension:
     type: app-extension
     platform: iOS
@@ -80,10 +106,13 @@ targets:
           - AIConfig.swift
           - AIClient.swift
           - PluginRegistry.swift
+          - Plugins.json
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.abwoo.scholarfeed.share
+        DEVELOPMENT_TEAM: 86D6K7A2LH
         INFOPLIST_FILE: Extensions/ShareExtension/ShareInfo.plist
+        CODE_SIGN_ENTITLEMENTS: Extensions/ShareExtension/ShareExtension.entitlements
   ScholarFeedTests:
     type: bundle.unit-test
     platform: iOS
@@ -103,7 +132,12 @@ targets:
         excludes:
           - AIConfig.swift
           - AIClient.swift
+          # Plugins.json must not ship in the test bundle: PluginRegistryTests
+          # covers the fallback catalogue path, which only runs when the file
+          # is absent from the bundle.
+          - Plugins.json
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.abwoo.scholarfeed.tests
+        DEVELOPMENT_TEAM: 86D6K7A2LH
         # No host app: logic tests run without launching the UI.

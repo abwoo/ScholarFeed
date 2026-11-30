@@ -1,7 +1,7 @@
 """FastAPI entrypoint: Universal Feed Engine + Academic Engine."""
 from fastapi import FastAPI
 
-from api.routers import ai, digests, feeds, health, papers, plugins, search, subscriptions
+from api.routers import ai, digests, feeds, fulltext, health, papers, plugins, search, subscriptions
 
 app = FastAPI(title="ScholarFeed API", version="0.1.0",
               description="Academic Feed Reader backend: Reeder-style reading + Feedly-style subscriptions + Scholar-style tracking. Paper is the core entity.")
@@ -12,6 +12,10 @@ app = FastAPI(title="ScholarFeed API", version="0.1.0",
 # same routers are mounted a second time under /api/v1. See
 # Documentation/api.md for the canonical contract.
 app.include_router(health.router)
+# fulltext BEFORE papers: papers has GET /{paper_id:path}, whose :path
+# converter would swallow "/{id}/full-text" and "/{id}/figures" as a
+# paper id. The more specific full-text routes must match first.
+app.include_router(fulltext.router, prefix="/papers", tags=["papers"])
 app.include_router(papers.router, prefix="/papers", tags=["papers"])
 app.include_router(subscriptions.router, prefix="/subscriptions", tags=["subscriptions"])
 app.include_router(feeds.router, prefix="/feeds", tags=["feeds"])
@@ -21,6 +25,7 @@ app.include_router(plugins.router, prefix="/plugins", tags=["plugins"])
 app.include_router(ai.router, prefix="/ai", tags=["ai"])
 
 app.include_router(health.router, prefix="/api/v1")
+app.include_router(fulltext.router, prefix="/api/v1/papers", tags=["papers"])
 app.include_router(papers.router, prefix="/api/v1/papers", tags=["papers"])
 app.include_router(subscriptions.router, prefix="/api/v1/subscriptions", tags=["subscriptions"])
 app.include_router(feeds.router, prefix="/api/v1/feeds", tags=["feeds"])

@@ -201,3 +201,9 @@ iOS 端状态已核实：删除 / 开关 / 断开走 UserDefaults overrides（`P
 - 未爬 Google Scholar；未绕付费墙；PDF 只接受开放获取来源（`PDFAsset.source` 字段注明）。
 - Scopus / WoS / CNKI 未验证处均已在本文、`ACCEPTANCE.md`、`Documentation/mail-to-feed.md` 中写清。
 - 本轮推库前已 grep 核查：无个人订阅清单、关键词清单或 OPML 数据进库；`abwoo` 只出现在 GitHub 组织名与 Bundle ID 前缀（`com.abwoo.scholarfeed`，自 0.1.0 起即是公开标识）。
+
+## 7c. 第一档能力（全文 + AI 深讲接全文 + 问答 + 图表，2026-11-30）
+
+- 已做完（代码与测试，未提交、未推送——风险扫查轮正在同一棵树上改动，待其推完同步后再推本轮）：全文管线（优先级与缓存见 `Documentation/fulltext.md`）、Exa 两个真实调用点（全文兜底 + `POST /plugins/exa/search`）、AI 深讲接全文、就这篇问答、图表单独看。全量 `./run_tests.sh` **348 passed**。
+- 开放 PDF 提文字当前休眠（无 pypdf/pdfminer 等库），PDF 正文走 Exa contents 兜底；无 Exa Key 且论文只有 PDF 时，全文仍只有摘要。
+- iOS 只做静态检查，未编译；Reader 里三个新文件（ReaderFullText/ReaderQA/ReaderFigures）已注册进 pbxproj 的 app target，需 Mac 上编译验证（特别是 `HighlightableAbstractView` 复用于全文、`fullScreenCover(item:)`、`navigationDestination` 三处）。

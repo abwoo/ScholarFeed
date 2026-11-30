@@ -139,6 +139,9 @@ struct AbstractView: View {
     // Select-to-highlight (UITextView bridge): the abstract renders in
     // HighlightableAbstractView when these are supplied, so a selection
     // saves straight to SwiftData. Nil callbacks keep the plain Text.
+    // Plain closure types, matching HighlightableAbstractView and
+    // FullTextSection — see the comment on that struct before typing
+    // these @MainActor.
     var highlights: [Highlight] = []
     var onHighlightSelected: ((NSRange, String) -> Void)? = nil
     var onTapHighlight: ((Highlight) -> Void)? = nil

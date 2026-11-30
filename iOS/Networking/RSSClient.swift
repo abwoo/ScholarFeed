@@ -58,7 +58,19 @@ actor RSSClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(from: url)
+            // Per-feed timeout: the shared session's 60s default, times
+            // one slow feed after another in a sequential refresh, could
+            // leave Today spinning for minutes. 30s bounds one feed;
+            // the failure is reported, never silent.
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 30
+            (data, response) = try await session.data(for: request)
+        } catch let urlError as URLError
+            where urlError.code == .appTransportSecurityRequiresSecureConnection {
+            // ATS (NSAllowsArbitraryLoads=false) blocks cleartext http
+            // feeds. Say so in Chinese instead of surfacing the English
+            // system text as a generic "网络失败".
+            return ([], .unknown, "该源使用不安全的 http 地址，已被系统拦截（App Transport Security），请改用 https 地址")
         } catch {
             return ([], .unknown, "网络失败：\(error.localizedDescription)")
         }

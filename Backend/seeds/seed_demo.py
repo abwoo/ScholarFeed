@@ -48,10 +48,26 @@ def main() -> int:
     import pathlib
     import sys
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-    from api.deps import SessionLocal
+    from api.deps import SessionLocal, init_db
     from models import Subscription, SubscriptionSource
+    # Ensure the schema exists first: without this, --write on a fresh
+    # deploy failed with a raw "no such table" traceback. init_db() is
+    # idempotent (create_all, checkfirst).
+    try:
+        init_db()
+    except Exception as exc:
+        print(f"数据库不可用，无法建表（请检查 DATABASE_URL 与数据库是否已启动）: {exc}")
+        return 1
     db = SessionLocal()
     try:
+        # Idempotent: a second --write must not mint a duplicate
+        # "Demo sources" subscription with the same 5 sources.
+        existing = db.query(Subscription).filter(
+            Subscription.user_id == args.user_id,
+            Subscription.name == "Demo sources").first()
+        if existing is not None:
+            print(f"已存在 Demo sources 订阅（id={existing.id}），跳过，不重复插入。")
+            return 0
         sub = Subscription(user_id=args.user_id, name="Demo sources", kind="feed")
         db.add(sub)
         db.flush()
@@ -60,6 +76,10 @@ def main() -> int:
                                       source_id=source_id, category=None))
         db.commit()
         print(f"inserted subscription {sub.id} with {len(DEMO_SOURCES)} demo sources")
+    except Exception as exc:
+        db.rollback()
+        print(f"写入 demo 订阅失败（已回滚，未留半份数据）: {exc}")
+        return 1
     finally:
         db.close()
     return 0

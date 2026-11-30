@@ -38,6 +38,9 @@
 		3AF9A2AEFE75D275B7C1BE70 /* ReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1AACDA633588A80896B5A8A7 /* ReaderView.swift */; };
 		0D4780178FD7487993A3E13A /* ReaderComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1513C4324AB4D3896FE5C70 /* ReaderComponents.swift */; };
 		22939DFC409A40209C99C60A /* HighlightTextView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4738E4282D734462985E7DFF /* HighlightTextView.swift */; };
+		C17A52117076C1B7FA546EBF /* ReaderFullText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53131CD36CFD0BD6A9C88734 /* ReaderFullText.swift */; };
+		43225AA3D28E7EA41517EC2D /* ReaderQA.swift in Sources */ = {isa = PBXBuildFile; fileRef = 611D8C22BB04BDD8C4712E99 /* ReaderQA.swift */; };
+		D6701279D92F413118453118 /* ReaderFigures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 660074DB43CEBC833AFBA811 /* ReaderFigures.swift */; };
 		3F606A2C637C087D89DCCCE0 /* ScholarFeedWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 389DF8C975C90BD3DE69F098 /* ScholarFeedWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		43EABA4479FBCB1525F1F035 /* SampleData.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74C9A7BC2E44708BA14A5A9A /* SampleData.swift */; };
 		457A3A05DAB9EB9B7764AABB /* RSSClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2107AE32C86E328081A5C46B /* RSSClient.swift */; };
@@ -121,10 +124,16 @@
 		08D553BB2CAE61BF0037114D /* APIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIClient.swift; sourceTree = "<group>"; };
 		0D5B0AF4422A721C0F1ED585 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		10C20C40EDFAA2C8558306C8 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		BAD62CA7E4874AD5B495E588 /* ShareExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = ShareExtension.entitlements; sourceTree = "<group>"; };
+		82F45BB9558844FDA580788B /* ScholarFeedWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = ScholarFeedWidgets.entitlements; sourceTree = "<group>"; };
+		8BFA920133234463B716EC54 /* ScholarFeed.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = ScholarFeed.entitlements; sourceTree = "<group>"; };
 		14A7E03FC751B54C9B511B24 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		1AACDA633588A80896B5A8A7 /* ReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderView.swift; sourceTree = "<group>"; };
 		F1513C4324AB4D3896FE5C70 /* ReaderComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderComponents.swift; sourceTree = "<group>"; };
 		4738E4282D734462985E7DFF /* HighlightTextView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HighlightTextView.swift; sourceTree = "<group>"; };
+		53131CD36CFD0BD6A9C88734 /* ReaderFullText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderFullText.swift; sourceTree = "<group>"; };
+		611D8C22BB04BDD8C4712E99 /* ReaderQA.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderQA.swift; sourceTree = "<group>"; };
+		660074DB43CEBC833AFBA811 /* ReaderFigures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderFigures.swift; sourceTree = "<group>"; };
 		2107AE32C86E328081A5C46B /* RSSClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RSSClient.swift; sourceTree = "<group>"; };
 		26AB9ECD3CA58A397078D04F /* Glass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Glass.swift; sourceTree = "<group>"; };
 		37C9EA6731DA3D4085762E45 /* SearchEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchEngine.swift; sourceTree = "<group>"; };
@@ -176,6 +185,7 @@
 			children = (
 				85242F28B9C8D05C02B9DC90 /* TodayWidget.swift */,
 				7EA09F5E0B9A47B16AFBF764 /* WidgetInfo.plist */,
+				82F45BB9558844FDA580788B /* ScholarFeedWidgets.entitlements */,
 			);
 			path = Widgets;
 			sourceTree = "<group>";
@@ -243,6 +253,7 @@
 			children = (
 				EFE80F3E2A972610E9065B05 /* Assets.xcassets */,
 				10C20C40EDFAA2C8558306C8 /* Info.plist */,
+				8BFA920133234463B716EC54 /* ScholarFeed.entitlements */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -336,6 +347,7 @@
 			isa = PBXGroup;
 			children = (
 				75A9E47F3EE543E6752E1E72 /* ShareInfo.plist */,
+				BAD62CA7E4874AD5B495E588 /* ShareExtension.entitlements */,
 				AB61CD41DB972AADCE5FF85B /* ShareViewController.swift */,
 			);
 			name = ShareExtension;
@@ -356,6 +368,9 @@
 				1AACDA633588A80896B5A8A7 /* ReaderView.swift */,
 				F1513C4324AB4D3896FE5C70 /* ReaderComponents.swift */,
 				4738E4282D734462985E7DFF /* HighlightTextView.swift */,
+				53131CD36CFD0BD6A9C88734 /* ReaderFullText.swift */,
+				611D8C22BB04BDD8C4712E99 /* ReaderQA.swift */,
+				660074DB43CEBC833AFBA811 /* ReaderFigures.swift */,
 			);
 			path = Reader;
 			sourceTree = "<group>";
@@ -516,6 +531,8 @@
 				6E1644579A7D5DF4D231E256 /* SharedDigestStore.swift in Sources */,
 				0C72F66D4CFE5AA008EAEFA6 /* TodayWidget.swift in Sources */,
 				E8AD3775B865B73364279B53 /* UUIDv5.swift in Sources */,
+				8E23ABEE2A21AF491AE1D74E /* AppearanceOptions.swift in Sources */,
+				573F08E9827651FA71B26BB2 /* StoreBackup.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -531,6 +548,8 @@
 				5CC1D4C1D333E41998947A59 /* ShareViewController.swift in Sources */,
 				299F1870750D527FF6BCB470 /* SharedDigestStore.swift in Sources */,
 				CCEEB4E06937918161599D1B /* UUIDv5.swift in Sources */,
+				8E23ABEE2A21AF491AE1D74E /* AppearanceOptions.swift in Sources */,
+				573F08E9827651FA71B26BB2 /* StoreBackup.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -556,6 +575,9 @@
 				3AF9A2AEFE75D275B7C1BE70 /* ReaderView.swift in Sources */,
 				0D4780178FD7487993A3E13A /* ReaderComponents.swift in Sources */,
 				22939DFC409A40209C99C60A /* HighlightTextView.swift in Sources */,
+				C17A52117076C1B7FA546EBF /* ReaderFullText.swift in Sources */,
+				43225AA3D28E7EA41517EC2D /* ReaderQA.swift in Sources */,
+				D6701279D92F413118453118 /* ReaderFigures.swift in Sources */,
 				D28F2E11E6693C6A658DE557 /* SampleData.swift in Sources */,
 				7ABE2898DFB089FB61424F41 /* ScholarFeedApp.swift in Sources */,
 				C5FB0601E9E20D0709409F94 /* SearchEngine.swift in Sources */,
@@ -597,6 +619,7 @@
 			buildSettings = {
 				DEVELOPMENT_TEAM = 86D6K7A2LH;
 				INFOPLIST_FILE = Widgets/WidgetInfo.plist;
+				CODE_SIGN_ENTITLEMENTS = Widgets/ScholarFeedWidgets.entitlements;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -613,6 +636,7 @@
 			buildSettings = {
 				DEVELOPMENT_TEAM = 86D6K7A2LH;
 				INFOPLIST_FILE = Extensions/ShareExtension/ShareInfo.plist;
+				CODE_SIGN_ENTITLEMENTS = Extensions/ShareExtension/ShareExtension.entitlements;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -632,6 +656,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = 86D6K7A2LH;
 				INFOPLIST_FILE = Resources/Info.plist;
+				CODE_SIGN_ENTITLEMENTS = Resources/ScholarFeed.entitlements;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -645,7 +670,6 @@
 		495EB773DEEE06BA79552CDF /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				BUNDLE_LOADER = "$(TEST_HOST)";
 				DEVELOPMENT_TEAM = 86D6K7A2LH;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -663,6 +687,7 @@
 			buildSettings = {
 				DEVELOPMENT_TEAM = 86D6K7A2LH;
 				INFOPLIST_FILE = Extensions/ShareExtension/ShareInfo.plist;
+				CODE_SIGN_ENTITLEMENTS = Extensions/ShareExtension/ShareExtension.entitlements;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -682,6 +707,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = 86D6K7A2LH;
 				INFOPLIST_FILE = Resources/Info.plist;
+				CODE_SIGN_ENTITLEMENTS = Resources/ScholarFeed.entitlements;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -727,6 +753,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_LANGUAGE = en;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -786,6 +813,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_LANGUAGE = en;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -820,7 +848,6 @@
 		C094D0D8ACFE7A9833080EB7 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				BUNDLE_LOADER = "$(TEST_HOST)";
 				DEVELOPMENT_TEAM = 86D6K7A2LH;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -838,6 +865,7 @@
 			buildSettings = {
 				DEVELOPMENT_TEAM = 86D6K7A2LH;
 				INFOPLIST_FILE = Widgets/WidgetInfo.plist;
+				CODE_SIGN_ENTITLEMENTS = Widgets/ScholarFeedWidgets.entitlements;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

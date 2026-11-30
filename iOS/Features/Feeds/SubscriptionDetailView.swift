@@ -198,9 +198,9 @@ struct SubscriptionDetailView: View {
             if result.status != .awaitingEmail {
                 appState.subscriptions[index].feedStatus = result.status
             }
-            if let context = modelContext {
-                Store.updateSubscription(appState.subscriptions[index], in: context)
-            }
+            // `modelContext` from @Environment is non-optional; no
+            // `if let` unwrap (that was a warning under Swift 6).
+            Store.updateSubscription(appState.subscriptions[index], in: modelContext)
         }
     }
 

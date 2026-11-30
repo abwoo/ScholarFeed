@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Plugins list (Settings → 插件). One card per plugin: what it does,
 /// whether it is connected, on or off — plus add / delete / enable /
@@ -77,7 +78,10 @@ struct PluginListView: View {
         }
         .onAppear {
             registry.refreshKeyPresence { id in
-                KeychainHelper.shared.read(service: "scholarfeed-plugin-\(id)-api-key") != nil
+                // A blank / whitespace-only value in the Keychain is not
+                // a key: it must not make the card claim 已连接.
+                !(KeychainHelper.shared.read(service: "scholarfeed-plugin-\(id)-api-key") ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }
             if !backendBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Task { await registry.refreshFromBackend(baseURL: backendBaseURL) }
@@ -109,6 +113,7 @@ private struct PluginCardView: View {
     @State private var keySavedMessage: String?
     @State private var vaultText = ""
     @State private var userIDText = ""
+    @State private var obsidianOpenMessage: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -195,12 +200,16 @@ private struct PluginCardView: View {
                 .autocorrectionDisabled()
             HStack {
                 Button("保存 Key 到钥匙串") {
-                    guard !keyText.isEmpty else { return }
-                    KeychainHelper.shared.save(keyText, service: "scholarfeed-plugin-\(plugin.id)-api-key")
+                    // Trim: a whitespace-only paste is not a key and must
+                    // not make the card claim 已连接.
+                    let cleanKey = keyText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !cleanKey.isEmpty else { return }
+                    KeychainHelper.shared.save(cleanKey, service: "scholarfeed-plugin-\(plugin.id)-api-key")
                     keyText = ""
                     keySavedMessage = "已保存到钥匙串。"
                     registry.refreshKeyPresence { id in
-                        KeychainHelper.shared.read(service: "scholarfeed-plugin-\(id)-api-key") != nil
+                        !(KeychainHelper.shared.read(service: "scholarfeed-plugin-\(id)-api-key") ?? "")
+                            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     }
                 }
                 .disabled(keyText.isEmpty)
@@ -226,8 +235,20 @@ private struct PluginCardView: View {
                     if let url = registry.obsidianExportURL(
                         title: "ScholarFeed 测试",
                         body: "这是一条来自 ScholarFeed 的测试笔记。") {
-                        openURL(url)
+                        // canOpenURL needs the obsidian scheme in
+                        // LSApplicationQueriesSchemes (Info.plist).
+                        // Without the check, tapping with Obsidian not
+                        // installed silently does nothing.
+                        if UIApplication.shared.canOpenURL(url) {
+                            obsidianOpenMessage = nil
+                            openURL(url)
+                        } else {
+                            obsidianOpenMessage = "未能打开 Obsidian：请确认已安装 Obsidian，再重试。"
+                        }
                     }
+                }
+                if let obsidianOpenMessage {
+                    Text(obsidianOpenMessage).font(.caption).foregroundStyle(.secondary)
                 }
             }
         }

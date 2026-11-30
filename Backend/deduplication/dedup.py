@@ -30,11 +30,17 @@ WORD = re.compile(r"[a-z0-9]+")
 # those — see `store_paper`. Invalid values (non-numeric, <= 0) fall
 # back to the default instead of crashing the ingest run.
 DEFAULT_DEDUP_SCAN_POOL = 2000
+# Upper bound: the pool is loaded whole into memory by
+# `ingestion/writer.py` (`.limit(pool).all()`), so an unbounded value
+# (e.g. DEDUP_SCAN_POOL=100000000) would OOM the ingest run. The clamp
+# keeps a typo / hostile value from turning a config knob into a crash;
+# exact-ID dedup is unbounded and unaffected.
+MAX_DEDUP_SCAN_POOL = 20000
 DEDUP_SCAN_POOL_ENV_VAR = "DEDUP_SCAN_POOL"
 
 
 def dedup_scan_pool() -> int:
-    """Current title-similarity scan pool size (default 2000)."""
+    """Current title-similarity scan pool size (default 2000, max 20000)."""
     raw = os.environ.get(DEDUP_SCAN_POOL_ENV_VAR)
     if raw is None:
         return DEFAULT_DEDUP_SCAN_POOL
@@ -42,7 +48,9 @@ def dedup_scan_pool() -> int:
         value = int(raw.strip())
     except (ValueError, AttributeError):
         return DEFAULT_DEDUP_SCAN_POOL
-    return value if value > 0 else DEFAULT_DEDUP_SCAN_POOL
+    if value <= 0:
+        return DEFAULT_DEDUP_SCAN_POOL
+    return min(value, MAX_DEDUP_SCAN_POOL)
 
 
 def norm_title(title: str) -> str:

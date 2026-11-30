@@ -80,6 +80,11 @@
    抓正文走 `POST https://api.exa.ai/contents`，请求头 `x-api-key`。
    Exa 每月有免费额度，额度用完会报 429，卡片与接口都会明说
    「免费额度已用完或请求过于频繁」，不会假装搜到了。
+   ScholarFeed 内调用 Exa 有两条真实路径（2026-11-30 第一档能力轮）：
+   全文管线在 (a)–(d) 来源全部失败时调 `get_contents` 兜底（见
+   `Documentation/fulltext.md`），以及 `POST /plugins/exa/search`
+  （与 `/api/v1/plugins/exa/search` 双挂）供 Reader“用 Exa 找相关全文”
+   调用；未接 Key 时返回 502 + 中文原因，不再报 404。
 5. 无 Key 时：所有调用直接报「未连接：未配置 Exa API Key。请先到
    dashboard.exa.ai/api-keys 登录并创建一个 Key……」，不返回假结果。
 

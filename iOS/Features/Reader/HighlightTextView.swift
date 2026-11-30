@@ -38,6 +38,16 @@ import UIKit
 struct HighlightableAbstractView: UIViewRepresentable {
     var text: String
     var highlights: [Highlight]
+    // Plain (nonisolated) callbacks, called directly from UIKit code.
+    // Deliberately NOT @MainActor-typed: the same bridge is also used by
+    // FullTextSection (ReaderFullText.swift, another group's in-flight
+    // file), which passes plain closures — @MainActor types here would
+    // break its call site, and a `Task { @MainActor in ... }` hop cannot
+    // capture a plain (non-Sendable) closure anyway. The calls are safe
+    // without a hop: UIKit invokes menu actions and gesture actions on
+    // the main thread, and the callbacks only ever run from those two
+    // paths. If the callbacks are ever @MainActor-typed, every call
+    // site (AbstractView AND FullTextSection) must change together.
     var onHighlightSelected: (NSRange, String) -> Void
     var onTapHighlight: (Highlight) -> Void
 
@@ -67,6 +77,10 @@ struct HighlightableAbstractView: UIViewRepresentable {
         textView.onHighlightSelected = { [weak coordinator = context.coordinator] range in
             guard let coordinator, let view = coordinator.textView else { return }
             let selected = (view.text as NSString).substring(with: range)
+            // Direct call, no Task hop: the callback is a plain closure
+            // (see the property comment — a hop cannot capture it), and
+            // the menu action runs on the main thread, which is where
+            // the SwiftUI state it writes lives.
             coordinator.parent?.onHighlightSelected(range, selected)
         }
         return textView
@@ -133,8 +147,15 @@ struct HighlightableAbstractView: UIViewRepresentable {
     }
 
     // MARK: - Coordinator
-
-    @MainActor
+    //
+    // Deliberately NOT @MainActor. The coordinator is a UIKit delegate /
+    // gesture target: UIKit calls it from nonisolated ObjC code, and a
+    // @MainActor class conforming to the nonisolated UITextViewDelegate /
+    // UIGestureRecognizerDelegate protocols (plus an @objc selector target)
+    // is an isolation-error risk under Swift 6 complete concurrency.
+    // UIKit invokes delegates and gesture actions on the main thread, so
+    // the plain-callback calls below already run where the SwiftUI state
+    // they write lives; no hop is needed.
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         weak var textView: HighlightSelectableTextView?
         var parent: HighlightableAbstractView?
@@ -156,6 +177,8 @@ struct HighlightableAbstractView: UIViewRepresentable {
             for highlight in parent.highlights {
                 if let range = HighlightableAbstractView.resolvedRange(for: highlight, in: nsText),
                    NSLocationInRange(index, range) {
+                    // Direct call, no Task hop: gesture actions run on
+                    // the main thread (see the property comment).
                     parent.onTapHighlight(highlight)
                     return
                 }
@@ -177,6 +200,14 @@ struct HighlightableAbstractView: UIViewRepresentable {
 /// action only appears while there is a non-empty selection, next to the
 /// standard Copy / Look Up items. After saving, the selection is cleared
 /// so the menu does not linger over the freshly painted highlight.
+///
+/// The insertion is defensive: the item is added as a sibling of the
+/// standard-edit menu when that menu is present in the builder, and
+/// falls back to the end of the root menu when it is not (e.g. a
+/// configuration where the standard edit menu is absent — without the
+/// fallback the item would silently never appear). `buildMenu` is
+/// re-invoked each time the menu is presented, so the non-empty
+/// selection guard is re-evaluated per presentation.
 final class HighlightSelectableTextView: UITextView {
     var onHighlightSelected: ((NSRange) -> Void)?
 
@@ -200,6 +231,10 @@ final class HighlightSelectableTextView: UITextView {
             self.onHighlightSelected?(range)
             self.selectedRange = NSRange(location: NSMaxRange(range), length: 0)
         }
-        builder.insertSibling(action, afterMenu: .standardEdit)
+        if builder.menu(for: .standardEdit) != nil {
+            builder.insertSibling(action, afterMenu: .standardEdit)
+        } else {
+            builder.insertChild(action, atEndOfMenu: .root)
+        }
     }
 }

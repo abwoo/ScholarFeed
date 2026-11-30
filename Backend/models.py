@@ -3,7 +3,7 @@
 Covers: User, Subscription, SubscriptionSource, StoredCollection, Collection,
 Paper, PaperVersion, PaperAuthor, Journal, PaperIdentifier, PaperSource,
 Citation, EmailMessage, IngestionEvent, SyncState, FeedHealth,
-ReadingState, Bookmark, Annotation, PDFAsset, ResearchInterest, FilterRule,
+ReadingState, Bookmark, Annotation, PDFAsset, FullTextCache, ResearchInterest, FilterRule,
 NotificationRule, Digest, PluginRecord.
 """
 from __future__ import annotations
@@ -315,6 +315,29 @@ class PDFAsset(Base, TimestampMixin):
     storage_key: Mapped[str] = mapped_column(String(500), nullable=False)
     source: Mapped[str | None] = mapped_column(String(64))  # open-access only; never from paywall circumvention
     size_bytes: Mapped[int | None] = mapped_column(Integer)
+
+
+class FullTextCache(Base, TimestampMixin):
+    """One cached full-text fetch per paper (see ingestion/fulltext.py).
+
+    Only successful open-access fetches are cached — a "只有摘要"
+    outcome is never stored, so a paper that later gains an open
+    version is picked up on the next request instead of serving a
+    stale negative. ``html`` keeps the source HTML when the fetch
+    came from one (arXiv HTML, RSS content:encoded), so
+    GET /papers/{id}/figures can extract figures without re-fetching.
+    ``fetched_at`` + the TTL in ingestion/fulltext.py decide freshness
+    (default 7 days, env SCHOLARFEED_FULLTEXT_TTL_DAYS); a stale row
+    is ignored and overwritten by the next successful fetch.
+    """
+    __tablename__ = "full_text_cache"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    paper_id: Mapped[int] = mapped_column(ForeignKey("papers.id"), nullable=False, unique=True)
+    source: Mapped[str] = mapped_column(String(64), nullable=False)  # rss_content | arxiv_html | europe_pmc | pdf | exa
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    html: Mapped[str | None] = mapped_column(Text)  # source HTML when the fetch had one
+    figures: Mapped[list | None] = mapped_column(JSON)  # [{type, caption, url}] from extract_figures
+    fetched_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class ResearchInterest(Base, TimestampMixin):

@@ -40,14 +40,14 @@ final class ShareViewController: UIViewController {
         if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
             provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { [weak self] data, _ in
                 let urlString = (data as? URL)?.absoluteString ?? (data as? String)
-                Task { @MainActor in
+                Task { @MainActor [weak self] in
                     self?.storePendingURL(urlString)
                 }
             }
         } else if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
             provider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { [weak self] data, _ in
                 let text = data as? String
-                Task { @MainActor in
+                Task { @MainActor [weak self] in
                     self?.storePendingURL(text)
                 }
             }
@@ -56,6 +56,11 @@ final class ShareViewController: UIViewController {
         }
     }
 
+    // @MainActor: touches UIKit (via finish) and is only ever called
+    // from MainActor contexts (viewDidLoad / the Task hops above); the
+    // annotation makes that a compile-time guarantee instead of a
+    // convention under Swift 6 complete concurrency.
+    @MainActor
     private func storePendingURL(_ value: String?) {
         guard let value, !value.isEmpty else {
             finish(with: "没有可分享的链接。")
@@ -71,6 +76,11 @@ final class ShareViewController: UIViewController {
         }
     }
 
+    // @MainActor: sets the status label and completes the extension
+    // request; see storePendingURL. The DispatchQueue hop is retained
+    // as-is (harmless from the main actor) to keep the 0.8s delay
+    // behaviour byte-identical.
+    @MainActor
     private func finish(with message: String) {
         DispatchQueue.main.async { [weak self] in
             self?.statusLabel.text = message

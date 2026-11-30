@@ -104,7 +104,8 @@ ScholarFeed 的 AI 解读是一个**通用接口**：不写死任何一家模型
 ## 接口一览
 
 - `GET /ai/config` 与 `GET /api/v1/ai/config`：配置状态（四个布尔值）。
-- `POST /ai/interpret` 与 `POST /api/v1/ai/interpret`：结构化解读。
+- `POST /ai/interpret` 与 `POST /api/v1/ai/interpret`：结构化解读。传 `paper_id` 时自动读 `FullTextCache` 里的全文（有全文 basis=full_text，无全文方法/验证字段强制“未核实”）。
+- `POST /ai/ask` 与 `POST /api/v1/ai/ask`：就这篇问答。只根据本篇全文/摘要回答，答不出返回“这篇论文里没提到”，不串到别的论文；响应含 answer、quotes、basis、model。
 - iOS 代码：`iOS/Core/AIConfig.swift`（配置模型 + Keychain）、
   `iOS/Core/AIClient.swift`（双轨调用 + 缓存）、
   `iOS/Features/Reader/ReaderView.swift`（“AI 解读”按钮与结果区）、

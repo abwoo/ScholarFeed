@@ -1,5 +1,17 @@
 """Settings from environment only. No real keys in code; see Infrastructure/.env.example."""
+from pathlib import Path
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# .env lives at the repo root's Infrastructure/ dir; resolve it from this
+# file, not from the process working directory. The old relative path
+# "../Infrastructure/.env" only worked when the process happened to start
+# with CWD=Backend, and in the Docker image (WORKDIR /app = Backend, no
+# Infrastructure/ dir) it silently resolved nowhere — so keys a deployer
+# put in Infrastructure/.env never reached the app. A missing file is
+# still ignored, exactly as before; only the lookup location is now
+# deterministic.
+_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 class Settings(BaseSettings):
@@ -18,7 +30,7 @@ class Settings(BaseSettings):
     digest_time: str = "08:30"
     digest_timezone: str = "Asia/Shanghai"
 
-    model_config = {"env_file": "../Infrastructure/.env", "extra": "ignore"}
+    model_config = {"env_file": _REPO_ROOT / "Infrastructure" / ".env", "extra": "ignore"}
 
 
 settings = Settings()

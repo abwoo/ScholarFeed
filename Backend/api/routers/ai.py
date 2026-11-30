@@ -7,6 +7,12 @@ see ``api.config.AIConfig`` and ``Documentation/ai.md``.
 
 - POST /ai/interpret — structured interpretation of one paper.
   Manual trigger only: nothing in the backend calls this automatically.
+  When paper_id is given, the cached full text (FullTextCache, see
+  ``_cached_full_text``) is read automatically: basis is "full_text"
+  when it exists, "abstract" otherwise.
+- POST /ai/ask — answer one question about one paper, from that paper
+  only. When the paper does not mention the answer, the answer is
+  exactly "这篇论文里没提到". Manual trigger only.
 - GET /ai/config — only booleans: whether base_url / model are set and
   whether a key exists. The key itself is NEVER returned.
 
@@ -16,13 +22,17 @@ Error mapping (all Chinese, never leaking the key):
 """
 from __future__ import annotations
 
+import datetime as dt
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from api.config import AIConfig, get_ai_config
 from api.deps import get_db
-from intelligence.ai_client import AIClient, AIError
+from intelligence.ai_client import (
+    AIClient, AIError, NOT_MENTIONED, NOT_VERIFIED, _verify_quote_list,
+)
 
 router = APIRouter()
 
@@ -45,6 +55,187 @@ def get_ai_client(config: AIConfig = Depends(get_ai_config)) -> AIClient:
     transport, so no real network call is ever made in tests.
     """
     return AIClient(config=config)
+
+
+# ---------------------------------------------------------------------------
+# Full-text cache lookup (2026-11-30, first-tier AI capability).
+#
+# Real convention, as landed by the full-text lane in models.py /
+# ingestion/fulltext.py (read 2026-11-30, after it landed mid-task):
+#   table  full_text_cache
+#   model  models.FullTextCache: id / paper_id INTEGER FK -> papers.id
+#          (unique, NOT a DOI string) / source / text / html / figures /
+#          fetched_at (+ created_at / updated_at)
+#   reader get_cached_full_text(session, paper_id: int, ttl_days=None)
+#          -> FullTextResult | None; FullTextResult carries .text and
+#          .has_full_text; TTL is 7 days by default (env
+#          SCHOLARFEED_FULLTEXT_TTL_DAYS) and a stale row reads as a miss.
+#
+# This module never creates or writes that table — it only reads it, and
+# only by integer db id (the paper is resolved first). The lookup is
+# layered so a cache problem can never break an interpretation: the
+# reader first, then the ORM model, then a raw SELECT, each with the
+# same freshness rule. A missing table / reader is a cache miss (basis
+# falls back to "abstract"). The task's pre-landing assumption (string
+# paper_id, plain-str return) is still tolerated where cheap: a reader
+# returning a plain str is accepted as text.
+# ---------------------------------------------------------------------------
+
+def _full_text_result_text(result) -> str | None:
+    """Extract usable text from a get_cached_full_text return value."""
+    if result is None:
+        return None
+    if isinstance(result, str):
+        return result if result.strip() else None
+    has = getattr(result, "has_full_text", None)
+    if has is not None and not bool(has):
+        return None
+    text = getattr(result, "text", None)
+    if text and str(text).strip():
+        return str(text)
+    return None
+
+
+def _cache_row_is_fresh(fetched_at) -> bool:
+    """Same freshness rule as ingestion/fulltext.py: within TTL of now.
+
+    A NULL fetched_at reads as stale, exactly like the reader treats it.
+    """
+    if fetched_at is None:
+        return False
+    try:
+        from ingestion.fulltext import default_ttl_days
+        ttl = default_ttl_days()
+    except (ImportError, AttributeError, ValueError):
+        ttl = 7
+    if fetched_at.tzinfo is None:
+        fetched_at = fetched_at.replace(tzinfo=dt.timezone.utc)
+    return (dt.datetime.now(dt.timezone.utc) - fetched_at) <= dt.timedelta(days=ttl)
+
+
+def _cached_full_text(db: Session, paper_db_id: int) -> str | None:
+    """Return fresh cached full text for a paper (by integer db id), or None."""
+    if not paper_db_id:
+        return None
+
+    # 1. The full-text lane's reader (applies the TTL itself).
+    try:
+        from ingestion.fulltext import get_cached_full_text
+    except (ImportError, AttributeError):
+        get_cached_full_text = None
+    if get_cached_full_text is not None:
+        try:
+            result = get_cached_full_text(db, paper_db_id)
+        except Exception:
+            result = None
+        text = _full_text_result_text(result)
+        if text:
+            return text
+
+    # 2. ORM model, if it exists.
+    try:
+        from models import FullTextCache
+    except ImportError:
+        FullTextCache = None
+    if FullTextCache is not None:
+        try:
+            row = (db.query(FullTextCache)
+                   .filter(FullTextCache.paper_id == paper_db_id).first())
+            if row is not None and _cache_row_is_fresh(getattr(row, "fetched_at", None)):
+                text = getattr(row, "text", None)
+                if text and str(text).strip():
+                    return str(text)
+        except Exception:
+            pass
+
+    # 3. Raw SELECT on the table (works even before any ORM model exists).
+    try:
+        from sqlalchemy import inspect as _inspect, text as _text
+        bind = db.get_bind()
+        if bind is None or "full_text_cache" not in _inspect(bind).get_table_names():
+            return None
+        row = db.execute(
+            _text("SELECT text, fetched_at FROM full_text_cache "
+                  "WHERE paper_id = :pid ORDER BY fetched_at DESC LIMIT 1"),
+            {"pid": paper_db_id}).first()
+        if row is not None and _cache_row_is_fresh(row[1]):
+            if row[0] and str(row[0]).strip():
+                return str(row[0])
+    except Exception:
+        return None
+    return None
+
+
+def _resolve_paper_input(db: Session, req) -> tuple:
+    """Resolve title / abstract / full_text (+ public paper_id) for a request.
+
+    ``paper_id`` resolves to a DB paper (404 if unknown); its cached
+    full text is used when the caller did not supply ``full_text``
+    inline (explicit inline text always wins). Without ``paper_id`` the
+    request's own title / abstract / full_text are used as given.
+    Returns (paper_id, title, abstract, full_text).
+    """
+    title = req.title
+    abstract = req.abstract
+    full_text = req.full_text
+    paper_id = req.paper_id
+    if paper_id:
+        from api.routers.papers import public_id, resolve_paper
+        paper = resolve_paper(db, paper_id)
+        if paper is None:
+            raise HTTPException(status_code=404, detail="paper not found")
+        title = title or paper.title
+        abstract = abstract if abstract is not None else paper.abstract
+        paper_id = public_id(paper)
+        if not (full_text and full_text.strip()):
+            full_text = _cached_full_text(db, paper.id)
+    return paper_id, title, abstract, full_text
+
+
+_INTERPRET_FIELDS = (
+    "research_question", "logic_chain", "method_deep_dive",
+    "validation_methods", "limitations", "reusable_points",
+)
+_FULL_TEXT_FIELDS = ("method_deep_dive", "validation_methods")
+
+
+def _enforce_interpret_guarantees(result: dict, title: str | None,
+                                  abstract: str | None,
+                                  full_text: str | None) -> tuple[dict, str]:
+    """Router-level second check on an interpretation result.
+
+    The client normally enforces these in ``parse_interpretation``, but
+    a dependency-overridden client bypasses that parse — so the router
+    re-checks before responding:
+    - every quote must be a verbatim substring of the supplied source
+      text (title + abstract + full text); anything else is dropped;
+    - without full text (basis != "full_text"), method_deep_dive and
+      validation_methods are "未核实" with no quotes, whatever the model
+      (or a stub client) returned — the model is never allowed to fill
+      them from the abstract alone.
+    Returns (fields, basis).
+    """
+    source_text = "\n".join(t for t in (title or "", abstract or "",
+                                        full_text or "") if t)
+    basis = result.get("basis") or (
+        "full_text" if full_text and full_text.strip() else "abstract")
+    if basis not in ("abstract", "full_text"):
+        basis = "abstract"
+    out: dict[str, dict] = {}
+    for name in _INTERPRET_FIELDS:
+        raw_field = result.get(name)
+        if not isinstance(raw_field, dict):
+            raw_field = {"text": "", "quotes": []}
+        text = raw_field.get("text")
+        if not isinstance(text, str):
+            text = ""
+        quotes = _verify_quote_list(raw_field.get("quotes"), source_text)
+        if name in _FULL_TEXT_FIELDS and basis != "full_text":
+            text, quotes = NOT_VERIFIED, []
+        elif not text.strip():
+            text = NOT_VERIFIED
+        out[name] = {"text": text, "quotes": quotes}
+    return out, basis
 
 
 class InterpretRequest(BaseModel):
@@ -98,21 +289,12 @@ def interpret_paper(req: InterpretRequest, db: Session = Depends(get_db),
                     client: AIClient = Depends(get_ai_client)):
     """Structured interpretation of one paper (manual trigger only).
 
-    Input: ``paper_id`` (resolved from the DB) OR ``title`` + ``abstract``
-    (+ optional ``full_text``). Without full text the method / validation
-    fields come back as “未核实” — the model is never asked to invent them.
+    Input: ``paper_id`` (resolved from the DB, cached full text read
+    automatically) OR ``title`` + ``abstract`` (+ optional ``full_text``).
+    Without full text the method / validation fields come back as
+    “未核实” — the model is never asked to invent them.
     """
-    title = req.title
-    abstract = req.abstract
-    paper_id = req.paper_id
-    if paper_id:
-        from api.routers.papers import public_id, resolve_paper
-        paper = resolve_paper(db, paper_id)
-        if paper is None:
-            raise HTTPException(status_code=404, detail="paper not found")
-        title = title or paper.title
-        abstract = abstract if abstract is not None else paper.abstract
-        paper_id = public_id(paper)
+    paper_id, title, abstract, full_text = _resolve_paper_input(db, req)
     if not title or not title.strip():
         raise HTTPException(
             status_code=400,
@@ -120,18 +302,89 @@ def interpret_paper(req: InterpretRequest, db: Session = Depends(get_db),
         )
     try:
         result = client.interpret_paper(title=title, abstract=abstract,
-                                        full_text=req.full_text)
+                                        full_text=full_text)
     except AIError as exc:
         raise HTTPException(status_code=_STATUS_BY_KIND.get(exc.kind, 502),
                             detail=exc.message)
+    fields, basis = _enforce_interpret_guarantees(result, title, abstract,
+                                                 full_text)
     return InterpretResponse(
         paper_id=paper_id,
-        basis=result["basis"],
-        model=result["model"],
-        research_question=result["research_question"],
-        logic_chain=result["logic_chain"],
-        method_deep_dive=result["method_deep_dive"],
-        validation_methods=result["validation_methods"],
-        limitations=result["limitations"],
-        reusable_points=result["reusable_points"],
+        basis=basis,
+        model=result.get("model") or client.config.model,
+        research_question=fields["research_question"],
+        logic_chain=fields["logic_chain"],
+        method_deep_dive=fields["method_deep_dive"],
+        validation_methods=fields["validation_methods"],
+        limitations=fields["limitations"],
+        reusable_points=fields["reusable_points"],
+    )
+
+
+class AskRequest(BaseModel):
+    paper_id: str | None = None  # DOI or integer db id; resolved from the DB
+    title: str | None = None
+    abstract: str | None = None
+    full_text: str | None = None  # open-access full text only; None = abstract basis
+    question: str | None = None
+
+
+class AskResponse(BaseModel):
+    paper_id: str | None = None
+    answer: str
+    quotes: list[str] = []
+    basis: str  # "abstract" | "full_text"
+    model: str  # the engine/model that answered, so one call is visible as one call
+
+
+@router.post("/ask", response_model=AskResponse)
+def ask_about_paper(req: AskRequest, db: Session = Depends(get_db),
+                    client: AIClient = Depends(get_ai_client)):
+    """Answer one question about one paper, from that paper only.
+
+    Manual trigger only. Input: ``paper_id`` (resolved from the DB,
+    cached full text read automatically) OR ``title`` + ``abstract``
+    (+ optional ``full_text``). The answer is grounded in that paper's
+    text alone: when the paper does not mention the answer, ``answer``
+    is exactly "这篇论文里没提到" — never a guess, never content from
+    another paper. ``model`` names the engine that answered.
+    """
+    if not req.question or not req.question.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="问题不能为空：请提供一个关于这篇论文的问题。",
+        )
+    paper_id, title, abstract, full_text = _resolve_paper_input(db, req)
+    if not title or not title.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="需要 paper_id 或 title：未提供可提问的论文。",
+        )
+    try:
+        result = client.ask_question(title=title,
+                                     question=req.question.strip(),
+                                     abstract=abstract, full_text=full_text)
+    except AIError as exc:
+        raise HTTPException(status_code=_STATUS_BY_KIND.get(exc.kind, 502),
+                            detail=exc.message)
+    source_text = "\n".join(t for t in (title or "", abstract or "",
+                                        full_text or "") if t)
+    answer = result.get("answer")
+    if not isinstance(answer, str) or not answer.strip():
+        answer, quotes = NOT_MENTIONED, []
+    else:
+        answer = answer.strip()
+        quotes = _verify_quote_list(result.get("quotes"), source_text)
+        if answer == NOT_MENTIONED:
+            quotes = []
+    basis = result.get("basis") or (
+        "full_text" if full_text and full_text.strip() else "abstract")
+    if basis not in ("abstract", "full_text"):
+        basis = "abstract"
+    return AskResponse(
+        paper_id=paper_id,
+        answer=answer,
+        quotes=quotes,
+        basis=basis,
+        model=result.get("model") or client.config.model,
     )

@@ -84,9 +84,12 @@ struct ScholarFeedApp: App {
 
     /// Creates the container with backup-before-open semantics:
     /// 1. if a store file already exists, copy `default.store` (+ sidecars)
-    ///    into `ScholarFeedStoreBackups/<timestamp>/` first — the copy is
-    ///    best-effort (a failed copy never blocks launch) but the
-    ///    originals are never touched, moved or deleted by this step;
+    ///    into `ScholarFeedStoreBackups/<timestamp>/` first — the copies
+    ///    are verified by size, a partial directory is removed, and
+    ///    only the 5 newest backups are kept. A failed backup never
+    ///    blocks launch, but it is recorded: if the open then fails too,
+    ///    the alert says no backup was made this launch. The originals
+    ///    are never touched, moved or deleted by this step;
     /// 2. try to open the stored container (SwiftData runs its lightweight
     ///    migration here for the columns added on 2026-11-30);
     /// 3. on failure, return an in-memory container for this session plus
@@ -98,8 +101,9 @@ struct ScholarFeedApp: App {
     static func makeModelContainer() -> (container: ModelContainer, failureMessage: String?) {
         let schema = Schema([StoredPaper.self, StoredSubscription.self, StoredCollection.self, StoredHighlight.self, StoredPaperNote.self])
         let storeURL = applicationSupportURL?.appendingPathComponent("default.store")
+        var backupMade = true
         if let storeURL, FileManager.default.fileExists(atPath: storeURL.path) {
-            backupStoreFiles(storeURL: storeURL)
+            backupMade = backupStoreFiles(storeURL: storeURL)
         }
         do {
             let configuration: ModelConfiguration
@@ -116,17 +120,25 @@ struct ScholarFeedApp: App {
             // in practice; try! keeps the return non-optional instead of
             // inventing a third failure path that has no container at all.
             let fallback = try! ModelContainer(for: schema, configurations: [memoryConfiguration])
-            let message = "数据库升级失败，已保留旧数据，未删除任何内容。本次启动使用临时内存数据，订阅与收藏不会显示；重启 App 会再次尝试升级。请勿卸载 App（卸载会删除旧数据库）。（\(error.localizedDescription)）"
+            var message = "数据库升级失败，已保留旧数据，未删除任何内容。本次启动使用临时内存数据，订阅与收藏不会显示；重启 App 会再次尝试升级。请勿卸载 App（卸载会删除旧数据库）。（\(error.localizedDescription)）"
+            if !backupMade {
+                message += "注意：本次启动未能创建备份，旧数据仍在原位置，未删除。"
+            }
             return (fallback, message)
         }
     }
 
-    /// Copies the store files into a timestamped backup directory. Two
-    /// backups never share a name: a second backup within the same
-    /// second gets a "-2", "-3", … suffix instead of overwriting the
-    /// first (naming rule covered by StoreBackupTests).
-    private static func backupStoreFiles(storeURL: URL) {
-        guard let supportURL = applicationSupportURL else { return }
+    /// Copies the store files into a timestamped backup directory and
+    /// verifies each copy (byte size must match the source). Returns
+    /// false when the backup could not be made or verified — the caller
+    /// still attempts the open (launch must never be blocked by a backup
+    /// failure) but records it, and a partial directory is removed so a
+    /// later launch never mistakes it for a good backup. Keeps at most
+    /// 5 backup directories: older ones are deleted best-effort, so a
+    /// backup on every launch (background-refresh launches back up too)
+    /// cannot grow without bound.
+    private static func backupStoreFiles(storeURL: URL) -> Bool {
+        guard let supportURL = applicationSupportURL else { return false }
         let baseName = StoreBackup.backupName(for: Date())
         let backupsDir = supportURL.appendingPathComponent("ScholarFeedStoreBackups", isDirectory: true)
         var directory = backupsDir.appendingPathComponent(baseName, isDirectory: true)
@@ -140,13 +152,38 @@ struct ScholarFeedApp: App {
             let storeDir = storeURL.deletingLastPathComponent()
             for name in StoreBackup.storeFileNames {
                 let source = storeDir.appendingPathComponent(name)
-                if FileManager.default.fileExists(atPath: source.path) {
-                    try FileManager.default.copyItem(at: source, to: directory.appendingPathComponent(name))
+                guard FileManager.default.fileExists(atPath: source.path) else { continue }
+                let dest = directory.appendingPathComponent(name)
+                try FileManager.default.copyItem(at: source, to: dest)
+                let sourceSize = (try FileManager.default.attributesOfItem(atPath: source.path)[.size] as? NSNumber)?.intValue
+                let destSize = (try FileManager.default.attributesOfItem(atPath: dest.path)[.size] as? NSNumber)?.intValue
+                guard sourceSize == destSize else {
+                    throw NSError(domain: "ScholarFeedStoreBackup", code: 1,
+                                  userInfo: [NSLocalizedDescriptionKey: "backup copy size mismatch for \(name)"])
                 }
             }
+            pruneStoreBackups(backupsDir: backupsDir, keep: 5)
+            return true
         } catch {
             // Best-effort only: a failed backup must not block launch,
             // and the originals are never touched by this attempt.
+            // Remove the partial directory so it is never mistaken
+            // for a backup.
+            try? FileManager.default.removeItem(at: directory)
+            return false
+        }
+    }
+
+    /// Deletes all but the `keep` newest backup directories (names are
+    /// timestamps, so lexicographic order is chronological). Best-effort:
+    /// a failure to list or delete never throws and never touches the
+    /// newest backups.
+    private static func pruneStoreBackups(backupsDir: URL, keep: Int) {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: backupsDir.path) else { return }
+        let dirs = names.sorted()
+        guard dirs.count > keep else { return }
+        for name in dirs.dropLast(keep) {
+            try? FileManager.default.removeItem(at: backupsDir.appendingPathComponent(name))
         }
     }
 

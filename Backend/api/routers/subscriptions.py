@@ -513,10 +513,18 @@ def sync_subscriptions(payload: SyncRequest, user_id: int = 1,
     resolve by their stable uuid5 ``id``). Conflict rule is
     last-writer-wins on ``updated_at``: the newer change wins, the loser
     is reported in ``rejected`` and its winning remote version is
-    returned in ``changes``. Deletion is a tombstone: a deleted change
-    soft-deletes the row (sources removed, ``deleted_at`` set) and the
-    tombstone is returned to other devices until they apply it; a local
-    edit newer than a tombstone resurrects the row (tombstone cleared).
+    returned in ``changes``. Ties go to the INCOMING change: a pushed
+    change with local_ts == remote_ts is applied (the ``<`` below
+    rejects only strictly-older pushes), which mirrors the iOS client's
+    rule (it applies a pulled change when remoteAt >= its local stamp,
+    tombstones included). The two sides must stay mirror images — a tie
+    is deterministic for a given push order (the last pusher wins) but
+    order-dependent, not content-determined; flipping one side's tie
+    rule would make a tie flip-flop between push and pull. Deletion is
+    a tombstone: a deleted change soft-deletes the row (sources removed,
+    ``deleted_at`` set) and the tombstone is returned to other devices
+    until they apply it; a local edit newer than a tombstone resurrects
+    the row (tombstone cleared).
     A single bad change (unknown frequency, empty name) is rejected
     individually — it never fails the whole batch or discards the
     client's other changes. The server never deletes a row outright.

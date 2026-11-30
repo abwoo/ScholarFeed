@@ -85,6 +85,9 @@ iOS 客户端按 `/api/v1` 契约编写，后端最初只挂裸路由。2026-11-
 | `GET /api/v1/subscriptions/unread-counts` | 已通（2026-11-30 后端接线轮）：`{total_unread, counts: [{subscription_id, id, title, unread}]}`；`total_unread` 含无 `source_id` 的论文，分订阅数之和可能小于总数 |
 | `GET /api/v1/papers/{id}` | 查不到时 HTTP 404（见 §2）；查到返回 §2 形状；另含 `read`（bool）与 `source_id` |
 | `GET /api/v1/papers/{id}/summary` | 已通（B 组 2026-11-30）：抽取式摘要，只复用摘要原句，不调 LLM，无摘要时 `has_abstract: false`、各字段为空；查不到的论文 404 |
+| `GET /api/v1/papers/{id}/full-text` | 已通（2026-11-30 全文管线）：缓存命中直接返回，否则按优先级拉一次——RSS `content:encoded` → arXiv HTML → Europe PMC 开放全文 → 开放 PDF（无提文字库时跳过）→ Exa 兜底；拿不到返回 `status: "abstract_only"`、`text: null` + 中文原因，不编正文；Exa 未接 Key 时 502 + 设置 → 插件 → Exa 提示。详见 `Documentation/fulltext.md` |
+| `POST /api/v1/papers/{id}/fetch-full-text` | 已通（2026-11-30 全文管线）：强制重拉（忽略并覆盖缓存）；body `{"allow_exa": true}`，默认允许 Exa |
+| `GET /api/v1/papers/{id}/figures` | 已通（2026-11-30 全文管线）：从全文 HTML 提图表 `[{type: image \| table, caption, url}]`；无 HTML 全文时空列表 + 中文说明（PDF 的图提不到、Exa 纯文本无图）；不走 Exa |
 | `GET /api/v1/feeds/` | 已接库（A 组 2026-11-30）：返回用户真实的 `SubscriptionSource` 列表，空库才返回 `[]`；每条另有 `uuid`（URL 稳定 uuid5，见下） |
 | `GET /api/v1/feeds/collections` | 已接库（第 3 组 2026-11-30）：返回持久化的 OPML 分组（`StoredCollection` 行），每组含稳定 `id`（uuid5 of 分组名）、`name`、`sort_order`、`feed_uuids`、`feed_count`；无导入时返回空列表 |
 | `POST /api/v1/feeds/opml/import`（body 为 OPML 文本） | 已接库（D 组 2026-11-30）：解析并持久化为 `Subscription` + `SubscriptionSource`，返回真实解析计数 + `imported` / `skipped_existing`（按规范化后 feed URL 对该用户去重）；第 3 组 2026-11-30：分组同时持久化为 `StoredCollection`（按名 upsert），响应附 `collections`（稳定 uuid）与 `collections_stored`；同一 OPML 导两次，订阅数与分组数均不变；2026-11-30 后端接线轮：解析到的 `htmlUrl` 存进订阅的 `websiteURL`，不再丢弃 |

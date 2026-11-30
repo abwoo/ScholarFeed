@@ -388,6 +388,13 @@ final class PluginRegistry {
     /// Pull the installed list from the backend when one is configured.
     /// On any failure the local list stays untouched and `lastError`
     /// explains it in Chinese. No-op when `baseURL` is empty.
+    /// @MainActor: this type is a non-Sendable @Observable class and all
+    /// callers are MainActor view code — awaiting a nonisolated async
+    /// method on it from the main actor would hand a non-Sendable
+    /// receiver to another isolation domain, which Swift 6 complete
+    /// concurrency may reject. The method only touches this registry
+    /// and URLSession, so MainActor isolation costs nothing.
+    @MainActor
     func refreshFromBackend(baseURL: String) async {
         let base = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !base.isEmpty, let root = URL(string: base) else { return }
@@ -408,7 +415,10 @@ final class PluginRegistry {
 
     /// Push one state change to the backend (best-effort): enable /
     /// disable / delete / install. Failures only set `lastError`; the
-    /// local change already applied stays.
+    /// local change already applied stays. @MainActor for the same
+    /// reason as `refreshFromBackend` (non-Sendable receiver awaited
+    /// from MainActor view code).
+    @MainActor
     func pushToBackend(baseURL: String, path: String, method: String, body: Data? = nil) async {
         let base = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !base.isEmpty, let root = URL(string: base) else { return }

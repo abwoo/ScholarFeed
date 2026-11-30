@@ -26,6 +26,7 @@ restart-restore tests simulate a backend restart without a new process.
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 import uuid
@@ -45,6 +46,17 @@ try:
     from api.config import settings as _app_settings
     _DEFAULT_DB_URL = _app_settings.database_url
 except Exception:  # pragma: no cover - config import is expected to work in-app
+    # Fallback for a bare `plugins.store` import outside the app. This
+    # silently splits plugin state into a second database (the app's
+    # tables live wherever `settings.database_url` points), so it must
+    # never happen in a real deployment — the warning below is the only
+    # signal. If you see it in production logs, the app config import
+    # is broken; fix that instead of relying on this file.
+    logger = logging.getLogger(__name__)
+    logger.warning(
+        "plugins.store: could not import api.config; falling back to a "
+        "local plugin_records.db next to this module. Plugin state will "
+        "NOT be shared with the app database.")
     _DEFAULT_DB_URL = (
         "sqlite:///" + os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                      "plugin_records.db")
@@ -351,17 +363,23 @@ def set_enabled(plugin_id: str, enabled: bool) -> dict | None:
 def set_key(plugin_id: str, api_key: str) -> None:
     """Store a pasted key in process memory only (see module docstring).
     Also mirrors it into os.environ under the builtin's env-var name so
-    the adapter picks it up; the value is never written to disk."""
+    the adapter picks it up; the value is never written to disk.
+    A blank / whitespace-only key is rejected (ValueError): storing it
+    would make has_key() report True for a key that authenticates
+    nothing, and the card would claim 已连接."""
     _ensure_loaded()
     rec = _INSTALLED.get(plugin_id)
     if rec is None:
         raise KeyError(f"插件 {plugin_id!r} 未安装")
-    _KEY_STORE[plugin_id] = api_key
+    key = (api_key or "").strip()
+    if not key:
+        raise ValueError("API Key 不能为空")
+    _KEY_STORE[plugin_id] = key
     if rec.get("key_env_var"):
         env_var = rec["key_env_var"]
         if env_var not in _MIRRORED_ENV:
             _MIRRORED_ENV[env_var] = os.environ.get(env_var)
-        os.environ[env_var] = api_key
+        os.environ[env_var] = key
 
 
 def clear_key(plugin_id: str) -> bool:
@@ -385,15 +403,16 @@ def clear_key(plugin_id: str) -> bool:
 
 def has_key(plugin_id: str) -> bool:
     """True when a key is available: pasted in-app, or set as an env var
-    by the deployer. The value itself is never exposed."""
+    by the deployer. The value itself is never exposed. A blank stored
+    or env value does not count — it authenticates nothing."""
     _ensure_loaded()
     rec = _INSTALLED.get(plugin_id)
     if rec is None:
         return False
     if plugin_id in _KEY_STORE:
-        return True
+        return bool(_KEY_STORE[plugin_id].strip())
     env_var = rec.get("key_env_var")
-    return bool(env_var and os.environ.get(env_var))
+    return bool(env_var and (os.environ.get(env_var) or "").strip())
 
 
 def set_config(plugin_id: str, config: dict) -> dict | None:

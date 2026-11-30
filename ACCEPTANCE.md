@@ -93,3 +93,14 @@
 | 未通过 | (4)(6)(12)(14) |
 
 **一句话结论**：A/B/C/D 收尾轮把云端能做的都做完了——feeds、OPML 导入导出与分组持久化、health、search、日报持久化、订阅 UUID 契约、404、摘要端点、enrich 接线、PDF 后端、去重与排序机制、适配器真实调用、34 源普查、真实多源去重；真机反馈轮又把用户装机后指出的问题逐项修完——出厂完全空白、分类与检索用户自建自删、OPML 导入根因修通、Library 四项可点进详情、AddFeed 落盘；真机反馈第二轮又修完新建分类提示词、分类折叠、订阅详情页、Today 自动刷新与失败原因、已保存检索可见性；日常 RSS 对照审计轮又按 Reeder / NetNewsWire / Feedly / Inoreader 的基础能力逐项补齐——订阅编辑、feed 自动发现、加订阅验证、未读系统、五列持久化、收藏/历史/下载/今日缓存、分享与应用内浏览、搜索筛选排序、标签增删改、图片显示、后端已读与 PATCH 接口，214 个测试 0 警告全过；独立检查轮又修掉插件断开不断开、project.yml 与 pbxproj 漂移、.env.example 缺插件 Key 占位 3 个问题，全量 273 通过；Reader 真机反馈轮又修完一直转、标题摘要封装、••• 菜单没反应、高亮笔记乱四项，全量 282 通过（新增 9 个静态回归测试）；iOS 改动只做静态检查，未编译。剩下的全部是必须在真实环境或由用户提供东西才能做的事（本轮改动后重新编译、真机复核、docker + Postgres、beat 实跑、APNs、真实邮件、Cloudflare、OpenAlex/S2 的 mailto/Key、Scopus/WoS/CNKI），一项都没法在云端代替。下一步不是再写代码，是请用户在 Mac 上重新编译、装机、按 `Documentation/known-limitations.md` §1-2 的复核清单走一遍，清单见 §1 与 §2（4–6 行）。
+
+## 第一档能力（全文 + AI 深讲接全文 + 问答 + 图表，2026-11-30）
+
+- 全文阅读：Reader 新增“全文”区（摘要下面、AI 解读上面）。优先级：RSS 自带 `content:encoded` → arXiv HTML → Europe PMC / PMC 全文 → 开放 PDF → Exa contents 兜底；付费墙拿不到的只显示摘要并给原因，不编正文。全文按论文缓存 7 天（后端 `FullTextCache` 表 + iOS UserDefaults），重复点开不重复拉；加载 30 秒超时 + 失败中文原因 + 重试。详见 `Documentation/fulltext.md`。
+- Exa 真正接进阅读流程：此前 Exa 只在清单里有条目、适配器在、无任何生产调用。本轮新增两个真实调用点：全文管线 (a)–(d) 全部失败时调 `get_contents` 兜底（`Backend/ingestion/fulltext.py` 的 `_fetch_via_exa`）；`POST /plugins/exa/search`（与 `/api/v1/plugins/exa/search` 双挂）供 Reader“用 Exa 找相关全文”。未接 Key 时 502 + 中文原因（去设置 → 插件 → Exa 接 Key），不报 404、不编结果。
+- AI 深讲接全文：`POST /ai/interpret` 传 `paper_id` 时自动读全文缓存，有全文 basis=full_text，无全文方法/验证字段强制“未核实”（AIClient 解析层 + 路由层双层保障）；quotes 必须逐字出自提供的文本，否则丢弃。
+- 就这篇问答：`POST /ai/ask`，只根据本篇全文/摘要回答，答不出返回“这篇论文里没提到”；响应含 answer、quotes、basis、model。手动触发，后端无任何自动调用。
+- 图表单独看：`GET /papers/{id}/figures` 从全文 HTML 提 img/figure/table，Reader 里列出图/表，点一张全屏捏合缩放看；没有图表时写明，不编。
+- 测试：全量 `./run_tests.sh` **348 passed**（Backend 321 + EmailWorker 27），新增全文 25 + AI 全文问答 22 + Exa 搜索路由 4，全部 mock 网络，无真实 Exa/模型调用进测试。iOS 只做静态检查（43 个 Swift 文件括号平衡），未编译。
+- 未推：风险扫查轮正在同一棵树上改动（project.pbxproj/project.yml/Info.plist 等未提交），本轮代码与测试已做完、未提交、未推送；待风险轮推完、本地同步到最新 main 后再推本轮，不覆盖风险轮改动。
+- 诚实局限：开放 PDF 提文字当前休眠（requirements 里无 pypdf/pdfminer 等库，刻意不引入重依赖），PDF 正文实际走 Exa contents 兜底；全文 ≤12000 字复用高亮桥接，超长改普通 Text（UITextView 在 ScrollView 里算超长文本高度很慢）；全文与摘要高亮共用同一篇的列表，同一句话在两处出现时可能两处都着色。

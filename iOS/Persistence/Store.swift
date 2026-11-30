@@ -268,7 +268,12 @@ enum Store {
 
     /// Applies explicit isRead / isSaved flags to a row (insert or
     /// update path). `savedAt` follows isSaved: set on save, cleared
-    /// on un-save.
+    /// on un-save. @MainActor: it mutates a @Model row, and every caller
+    /// is @MainActor — keeping this nonisolated would leave a
+    /// MainActor-isolated row touched from nonisolated code if the SDK
+    /// ever isolates @Model types, so the annotation is load-bearing
+    /// under Swift 6 complete concurrency.
+    @MainActor
     private static func applyPaperFlags(_ row: StoredPaper, isRead: Bool?, isSaved: Bool?) {
         if let isRead { row.isRead = isRead }
         if let isSaved {
@@ -672,19 +677,42 @@ enum Store {
     // Direction: neither side is master. Key is the subscription UUID
     // (`StoredSubscription.id`, stored server-side as `client_uuid`;
     // backend-created rows resolve by their stable uuid5 `id`). Conflict
-    // rule is last-writer-wins on `updated_at`: the newer change wins,
-    // the loser is reported in the sync response's `rejected` list and
-    // its winning remote version comes back in `changes`, so the local
-    // row is overwritten with the winner. Deletion is a tombstone
-    // (`deletedAt`): a deleted row is pushed as a deleted change, the
-    // server soft-deletes its row, and other devices learn the deletion
-    // when they pull the tombstone.
+    // rule is last-writer-wins on `updated_at` — ties included: on equal
+    // stamps the INCOMING change wins, on both sides of the wire. The
+    // server applies a pushed change when local_ts >= remote_ts; this
+    // client applies a pulled change (and a tombstone) when
+    // remoteAt >= the local stamp. The two sides must stay mirror
+    // images: flipping one side's tie rule would make a tie flip-flop
+    // between push and pull. A tie is therefore deterministic for a
+    // given push order (the last pusher wins) but order-dependent, not
+    // content-determined — two devices editing the same row at the same
+    // stamp keep whoever pushed last. The server returns conflict
+    // winners in `changes` even when they are older than `since`, so a
+    // loser is never stuck holding its losing value.
+    //
+    // Legacy-`updatedAt` hazard (known, not fixable by a lightweight
+    // migration): `StoredSubscription.updatedAt` defaults to `Date()`,
+    // so rows written before the sync columns existed read back as
+    // "now" (migration time) on first launch after the upgrade. On the
+    // first sync those rows are all dirty with a fresh stamp and can
+    // beat a genuinely newer server edit. The server treats its own
+    // legacy rows the opposite way (epoch). If a first-sync clobber is
+    // ever observed, the fix is a manual migration that stamps legacy
+    // rows `distantPast`, not a change to the tie rule.
+    //
+    // Deletion is a tombstone (`deletedAt`): a deleted row is pushed as
+    // a deleted change, the server soft-deletes its row, and other
+    // devices learn the deletion when they pull the tombstone.
     //
     // Offline behaviour: a failed push or pull throws and NOTHING is
     // applied anywhere — local rows (including tombstones) are kept
     // verbatim and the watermark does not advance, so the next sync
     // retries the same changes. The caller (AppState) surfaces the
-    // error; sync never deletes local data on failure.
+    // error; sync never deletes local data on failure. That includes a
+    // local save that fails while applying remote changes
+    // (`StoreSyncError.localSaveFailed`): the watermark must not
+    // advance on top of a save that did not land, or the remote
+    // changes would be skipped forever.
     //
     // Watermark: the last-sync instant is the SERVER clock returned by
     // the last successful pull (`server_time`), never the device clock,
@@ -698,6 +726,21 @@ enum Store {
         var pushed: Int      // local changes the server applied
         var pulled: Int      // remote changes applied locally
         var rejected: [String]  // client UUIDs that lost last-writer-wins
+    }
+
+    /// Thrown when applying remote changes (or purging acknowledged
+    /// tombstones) could not be saved locally. Callers must not advance
+    /// the watermark or purge tombstones after this: the remote changes
+    /// were not durably applied and the next sync must retry them.
+    enum StoreSyncError: Error, LocalizedError {
+        case localSaveFailed
+
+        var errorDescription: String? {
+            switch self {
+            case .localSaveFailed:
+                return "本地保存同步结果失败，未推进同步进度，下次联网时重试。"
+            }
+        }
     }
 
     /// UserDefaults key for the last-sync watermark (server clock).
@@ -754,15 +797,21 @@ enum Store {
 
     /// Applies remote changes (from a sync push or pull) to local rows.
     /// Last-writer-wins per row on `updatedAt`, compared against the
-    /// local row's stamp; a remote tombstone deletes the local row only
-    /// when the local row is not newer (a newer local edit survives and
-    /// the next push resurrects the server row). Unread counts, last
-    /// checked times and last errors are local operational state and are
-    /// never overwritten by a remote change. Idempotent: applying the
-    /// same remote list twice changes nothing the second time.
+    /// local row's stamp; ties go to the incoming (remote) change — the
+    /// mirror of the server's tie rule (see the sync header comment).
+    /// A remote tombstone deletes the local row only when the local row
+    /// is not newer (a newer local edit survives and the next push
+    /// resurrects the server row). Unread counts, last checked times
+    /// and last errors are local operational state and are never
+    /// overwritten by a remote change. Idempotent: applying the same
+    /// remote list twice changes nothing the second time.
+    /// Returns false when the final save failed: the caller must then
+    /// throw (`StoreSyncError.localSaveFailed`) instead of advancing
+    /// the watermark or purging tombstones.
     @MainActor
-    static func applyRemoteSubscriptionChanges(_ changes: [BackendSubscription], in context: ModelContext) {
-        guard !changes.isEmpty else { return }
+    @discardableResult
+    static func applyRemoteSubscriptionChanges(_ changes: [BackendSubscription], in context: ModelContext) -> Bool {
+        guard !changes.isEmpty else { return true }
         var rows = (try? context.fetch(FetchDescriptor<StoredSubscription>())) ?? []
         let collections = fetchCollections(in: context)
         for change in changes {
@@ -788,7 +837,12 @@ enum Store {
                 rows.append(newRow)
             }
         }
-        try? context.save()
+        do {
+            try context.save()
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// Copies the sync-relevant fields of a remote subscription onto a
@@ -796,6 +850,9 @@ enum Store {
     /// collection id only when a collection with that name exists —
     /// otherwise the subscription lands ungrouped rather than inventing
     /// a group. Feed status stays local: the backend has no such field.
+    /// @MainActor for the same reason as `applyPaperFlags`: it mutates
+    /// a @Model row, all callers are @MainActor.
+    @MainActor
     private static func applyRemoteFields(_ change: BackendSubscription, to row: StoredSubscription, collections: [Collection]) {
         row.title = change.title
         row.feedURLString = change.feedURL?.absoluteString
@@ -812,9 +869,9 @@ enum Store {
     /// Pushes local changes to the backend and applies the server's
     /// answer (conflict winners included) locally. Returns the applied
     /// client UUIDs. No-ops without a network call when nothing is
-    /// dirty. Throws on any failure (offline, bad status): nothing is
-    /// applied and no tombstone is purged, so the same changes are
-    /// retried on the next sync.
+    /// dirty. Throws on any failure (offline, bad status, or a local
+    /// save that did not land): nothing is purged and no tombstone is
+    /// removed, so the same changes are retried on the next sync.
     @MainActor
     @discardableResult
     static func pushLocalChanges(baseURLString: String, in context: ModelContext) async throws -> [String] {
@@ -823,7 +880,9 @@ enum Store {
         guard !changes.isEmpty else { return [] }
         let result = try await APIClient(baseURLString: baseURLString)
             .syncSubscriptions(changes: changes, since: lastSync)
-        applyRemoteSubscriptionChanges(result.changes, in: context)
+        guard applyRemoteSubscriptionChanges(result.changes, in: context) else {
+            throw StoreSyncError.localSaveFailed
+        }
         purgeSyncedTombstones(result.applied.compactMap(UUID.init(uuidString:)), in: context)
         return result.applied
     }
@@ -831,6 +890,9 @@ enum Store {
     /// Pulls remote changes newer than the watermark and applies them,
     /// then advances the watermark to the server clock. Throws on any
     /// failure: nothing is applied and the watermark does not advance.
+    /// In particular, when the local save of the applied changes
+    /// fails, the watermark stays put so the next pull re-fetches the
+    /// same changes instead of skipping them forever.
     /// Returns the number of remote changes applied.
     @MainActor
     @discardableResult
@@ -838,7 +900,9 @@ enum Store {
         let lastSync = loadLastSyncDate()
         let result = try await APIClient(baseURLString: baseURLString)
             .syncSubscriptions(changes: [], since: lastSync)
-        applyRemoteSubscriptionChanges(result.changes, in: context)
+        guard applyRemoteSubscriptionChanges(result.changes, in: context) else {
+            throw StoreSyncError.localSaveFailed
+        }
         if let serverTime = result.serverTime {
             saveLastSyncDate(serverTime)
         }
@@ -863,7 +927,9 @@ enum Store {
                 .syncSubscriptions(changes: changes, since: lastSync)
             pushed = result.applied.count
             rejected = result.rejected.map(\.id)
-            applyRemoteSubscriptionChanges(result.changes, in: context)
+            guard applyRemoteSubscriptionChanges(result.changes, in: context) else {
+                throw StoreSyncError.localSaveFailed
+            }
             purgeSyncedTombstones(result.applied.compactMap(UUID.init(uuidString:)), in: context)
         }
         let pulled = try await pullRemoteChanges(baseURLString: baseURLString, in: context)

@@ -10,7 +10,8 @@ never runs under pytest.
 """
 import logging
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
 from api.config import settings
@@ -18,7 +19,17 @@ from models import Base
 
 logger = logging.getLogger(__name__)
 
-engine = create_engine(settings.database_url, pool_pre_ping=True)
+try:
+    engine = create_engine(settings.database_url, pool_pre_ping=True)
+except Exception as exc:
+    # create_engine only parses the URL — a failure here means
+    # DATABASE_URL itself is malformed (bad scheme, unparseable host),
+    # not that the database is down. Fail startup with a one-line
+    # reason naming the variable instead of a bare SQLAlchemy traceback.
+    raise RuntimeError(
+        "DATABASE_URL 无效，无法启动（请检查 DATABASE_URL 是否为合法的 "
+        f"postgresql+psycopg://user:password@host:port/db 形式）: {exc}"
+    ) from exc
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 _tables_ensured = False
@@ -26,11 +37,24 @@ _tables_ensured = False
 
 def _ensure_tables() -> None:
     """Create all tables once, on first DB use. Retries on the next call
-    if creation failed (the flag is only set after success)."""
+    if creation failed (the flag is only set after success).
+    Two processes starting at once (api + worker) can race
+    `create_all`: both pass the existence check and one gets a
+    "relation already exists" error. That is not a real failure — if
+    every table exists afterwards, treat it as success instead of
+    failing the first request with a 500."""
     global _tables_ensured
     if _tables_ensured:
         return
-    Base.metadata.create_all(bind=engine)
+    try:
+        Base.metadata.create_all(bind=engine)
+    except SQLAlchemyError:
+        existing = set(inspect(engine).get_table_names())
+        missing = [t for t in Base.metadata.tables if t not in existing]
+        if missing:
+            raise
+        logger.warning("init_db: concurrent table creation raced; "
+                       "all tables exist now, continuing.")
     _tables_ensured = True
 
 

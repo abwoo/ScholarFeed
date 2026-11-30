@@ -44,6 +44,21 @@ INTERPRETATION_FIELDS = (
 
 NOT_VERIFIED = "未核实"
 
+# Answer returned when the paper itself does not say it. Exact string:
+# the /ai/ask endpoint and its tests rely on this wording, never a
+# paraphrase ("不知道" / "未提及" from the model are normalised to it).
+NOT_MENTIONED = "这篇论文里没提到"
+
+ASK_SYSTEM_PROMPT = (
+    "你是一名学术论文问答助手。只根据用户提供的这一篇论文的内容回答问题，"
+    "不要用训练知识补充，不要串到别的论文，不要编造未提供的事实。"
+    "输出必须是严格的 JSON 对象（不要用代码块包裹），"
+    "只含两个字段：{\"answer\": \"...\", \"quotes\": [\"...\"]}。"
+    "每个 quotes 里的引用必须是所给原文中逐字出现的句子，不得改写、不得编造。"
+    "如果这篇论文里没有提到问题的答案，answer 只写“这篇论文里没提到”，quotes 为空数组。"
+    "不知道就说不知道，不要猜测。"
+)
+
 SYSTEM_PROMPT = (
     "你是一名学术论文解读助手。只根据用户提供的论文内容作答，"
     "不编造未提供的事实。输出必须是严格的 JSON 对象（不要用代码块包裹），"
@@ -90,6 +105,17 @@ def _strip_code_fence(text: str) -> str:
     return text.strip()
 
 
+def _verify_quote_list(quotes: list, source_text: str) -> list[str]:
+    """Keep only quotes that appear verbatim in the source text.
+
+    A dropped quote is gone, not replaced — an unverifiable quote is
+    worse than none. Shared by interpretation and Q&A so both surfaces
+    enforce the same rule.
+    """
+    return [q for q in (quotes or [])
+            if isinstance(q, str) and q.strip() and q.strip() in source_text]
+
+
 def _verify_quotes(field: dict, source_text: str) -> dict:
     """Keep only quotes that appear verbatim in the source text.
 
@@ -97,10 +123,56 @@ def _verify_quotes(field: dict, source_text: str) -> dict:
     gone, not replaced — an unverifiable quote is worse than none.
     """
     text = field.get("text") or ""
-    quotes = field.get("quotes") or []
-    kept = [q for q in quotes if isinstance(q, str) and q.strip()
-            and q.strip() in source_text]
+    kept = _verify_quote_list(field.get("quotes"), source_text)
     return {"text": text if isinstance(text, str) else "", "quotes": kept}
+
+
+def _qa_user_prompt(title: str, abstract: str | None, full_text: str | None,
+                    question: str) -> str:
+    parts = [f"标题：{title or ''}"]
+    parts.append(f"摘要：{abstract or '（无摘要）'}")
+    if full_text and full_text.strip():
+        parts.append(f"全文（开放获取来源，仅供参考）：\n{full_text[:20000]}")
+    else:
+        parts.append("全文：未提供（仅按标题与摘要回答；文中没提到的就说没提到）。")
+    parts.append(f"问题：{question}")
+    return "\n".join(parts)
+
+
+def parse_qa_answer(raw_text: str, title: str, abstract: str | None,
+                    full_text: str | None) -> dict:
+    """Parse the model's Q&A JSON into {"answer", "quotes", "basis"}.
+
+    Guarantees, whatever the model returned:
+    - quotes are verbatim substrings of title+abstract(+full text);
+    - an empty answer, or any refusal phrasing ("不知道" / "没提到" /
+      "未提及" / "没有提到"), is normalised to the exact string
+      "这篇论文里没提到" with no quotes — the caller never has to guess
+      which refusal wording the model chose;
+    - ``basis`` is "abstract" or "full_text", never anything else.
+    Raises AIError("bad_response") when the output is not parseable JSON.
+    """
+    try:
+        data = json.loads(_strip_code_fence(raw_text))
+    except (json.JSONDecodeError, IndexError):
+        raise AIError("bad_response", "模型返回的内容不是合法的 JSON，已丢弃，未编造回答。")
+    if not isinstance(data, dict):
+        raise AIError("bad_response", "模型返回的内容不是合法的 JSON 对象，已丢弃，未编造回答。")
+
+    source_text = "\n".join(t for t in (title or "", abstract or "",
+                                        full_text or "") if t)
+    answer = data.get("answer")
+    if not isinstance(answer, str):
+        answer = ""
+    answer = answer.strip()
+    quotes = _verify_quote_list(data.get("quotes"), source_text)
+    refusal_markers = ("不知道", "没提到", "未提及", "没有提到", "文中没有",
+                       "没有提及", "无法回答", "not mentioned")
+    if not answer or any(m in answer for m in refusal_markers):
+        return {"answer": NOT_MENTIONED, "quotes": [],
+                "basis": "full_text" if full_text and full_text.strip() else "abstract"}
+    return {"answer": answer, "quotes": quotes,
+            "basis": "full_text" if full_text and full_text.strip() else "abstract"}
 
 
 def parse_interpretation(raw_text: str, title: str, abstract: str | None,
@@ -236,5 +308,28 @@ class AIClient:
         ]
         raw = self.complete(messages)
         result = parse_interpretation(raw, title, abstract, full_text)
+        result["model"] = self.config.model
+        return result
+
+    # -- per-paper Q&A ---------------------------------------------------
+
+    def ask_question(self, title: str, question: str,
+                     abstract: str | None = None,
+                     full_text: str | None = None) -> dict:
+        """Answer one question about one paper, from that paper only.
+
+        Returns {"answer", "quotes", "basis", "model"}. When the paper
+        does not mention the answer, ``answer`` is exactly
+        "这篇论文里没提到" and ``quotes`` is empty — never a guess, never
+        content borrowed from another paper. Manual trigger only: nothing
+        in the backend calls this automatically.
+        """
+        messages = [
+            {"role": "system", "content": ASK_SYSTEM_PROMPT},
+            {"role": "user", "content": _qa_user_prompt(title, abstract,
+                                                        full_text, question)},
+        ]
+        raw = self.complete(messages)
+        result = parse_qa_answer(raw, title, abstract, full_text)
         result["model"] = self.config.model
         return result

@@ -119,6 +119,12 @@ def _entry_to_raw(entry, feed_title: str = "") -> RawItem:
             authors.append(txt)
         elif tag == "content":
             fields.setdefault("description", "".join(e.itertext()).strip())
+        elif tag == "encoded":
+            # content:encoded — the entry's full body (namespaced tag
+            # local name is "encoded"). Kept apart from the abstract so
+            # the full-text pipeline can prefer it (ingestion/fulltext.py
+            # step (a)); never mistaken for a summary downstream.
+            fields.setdefault("content_encoded", "".join(e.itertext()).strip())
     link = fields.get("link") or fields.get("guid")
     # Journal: per-item <source> first; else the feed/channel title, marked as
     # feed-derived so it is never mistaken for article-level journal metadata.
@@ -131,6 +137,8 @@ def _entry_to_raw(entry, feed_title: str = "") -> RawItem:
         extra["feed_title"] = feed_title
     if journal_source:
         extra["journal_source"] = journal_source
+    if fields.get("content_encoded"):
+        extra["content_encoded"] = fields["content_encoded"]
     return RawItem(
         title=str(fields.get("title", "")),
         url=str(link) if link else None,

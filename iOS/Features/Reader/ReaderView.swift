@@ -73,6 +73,11 @@ struct ReaderView: View {
     @State private var forceRefreshInterpretation = false
     @State private var isShowingSafari = false
     @State private var safariURL: URL?
+    // 全文/问答/图表区（2026-11-30，Reader 第一档）：三个区各自持有
+    // 自己的加载态，见 ReaderFullText.swift / ReaderQA.swift /
+    // ReaderFigures.swift。这里只留一个跳转到插件页的状态（全文
+    // 缺失且 Exa 未接 Key 时用）。
+    @State private var isShowingPlugins = false
 
     /// 摘要加载分开的状态机：正文、摘要、AI 解读各管各的，
     /// 一个卡住不拖垮整页。
@@ -123,9 +128,24 @@ struct ReaderView: View {
                         },
                         onTapHighlight: { highlight in editingHighlight = highlight }
                     )
+                    // 全文区：摘要下面、AI 解读上面（2026-11-30，Reader
+                    // 第一档）。自带加载态与缓存，见 ReaderFullText.swift；
+                    // 高亮桥接复用摘要的 HighlightableAbstractView。
+                    FullTextSection(
+                        paper: paper,
+                        backendBaseURL: appState.backendBaseURL,
+                        highlights: highlights,
+                        onHighlightSelected: { range, text in
+                            saveHighlightFromSelection(range: range, text: text)
+                        },
+                        onTapHighlight: { highlight in editingHighlight = highlight },
+                        onShowPlugins: { isShowingPlugins = true }
+                    )
                     PaperMetaView(paper: paper)
                     aiSummarySection
                     aiInterpretationSection
+                    PaperQASection(paper: paper, backendBaseURL: appState.backendBaseURL)
+                    FiguresSection(paper: paper, backendBaseURL: appState.backendBaseURL)
                     actionsSection
                     highlightsSection
                     PaperNoteEditorView(
@@ -240,6 +260,8 @@ struct ReaderView: View {
                 Text("设备端只做短摘要与关键点；通用 API 模型做结构化深讲。")
             }
             .task(id: paper.id) { await loadSummary() }
+            // 全文缺失且 Exa 未接 Key 时的“去插件页接 Key”跳转。
+            .navigationDestination(isPresented: $isShowingPlugins) { PluginListView() }
             .translationTask(translationConfig) { session in
                 let textToTranslate = await MainActor.run { () -> String? in
                     guard let abstract = paper.abstract, !abstract.isEmpty else { return nil }
@@ -665,6 +687,10 @@ struct ReaderView: View {
             )
         } else {
             translationConfig?.invalidate()
+            // Clear the config so the next tap builds a fresh session:
+            // invalidating alone leaves a dead config that can never
+            // start a new translation.
+            translationConfig = nil
         }
     }
 }

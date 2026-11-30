@@ -162,11 +162,6 @@ struct AIClient: Sendable {
 
     func interpretOnDevice(paper: Paper) async throws -> AIInterpretation {
 #if canImport(FoundationModels)
-        guard SystemLanguageModel.default.isAvailable else {
-            throw AIClientError.onDeviceUnavailable(
-                "系统模型当前不可用（可能尚未下载或设备不支持）。"
-                + "请在设置里改用通用 API 模型，或稍后再试。")
-        }
         let prompt = """
         只根据下面这篇论文的标题与摘要，用中文写一段 2-3 句的短摘要，\
         再列出最多 3 个关键点。不要展开方法深讲，不要编造摘要里没有的内容。\
@@ -176,9 +171,23 @@ struct AIClient: Sendable {
         先写短摘要，空一行，再写“关键点：”然后每行一个关键点。
         """
         do {
-            let session = LanguageModelSession()
-            let response = try await session.respond(to: prompt)
-            let (summary, keyPoints) = Self.splitOnDeviceResponse(response.content)
+            // The whole on-device call runs on the main actor: whether
+            // `LanguageModelSession` / `SystemLanguageModel` are
+            // MainActor-isolated in this SDK is not something to gamble
+            // a build on under Swift 6 complete concurrency. The hop is
+            // free here — `respond(to:)` suspends while the model works,
+            // it does not block the main thread — and the only capture
+            // is the Sendable `prompt` String.
+            let (summary, keyPoints) = try await MainActor.run {
+                guard SystemLanguageModel.default.isAvailable else {
+                    throw AIClientError.onDeviceUnavailable(
+                        "系统模型当前不可用（可能尚未下载或设备不支持）。"
+                        + "请在设置里改用通用 API 模型，或稍后再试。")
+                }
+                let session = LanguageModelSession()
+                let response = try await session.respond(to: prompt)
+                return Self.splitOnDeviceResponse(response.content)
+            }
             return AIInterpretation.onDeviceSummary(
                 paperID: paper.id, summary: summary, keyPoints: keyPoints)
         } catch let error as AIClientError {

@@ -2,6 +2,7 @@ services:
   postgres:
     image: pgvector/pgvector:pg16
     container_name: scholarfeed-postgres
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-scholarfeed}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-scholarfeed}
@@ -20,6 +21,7 @@ services:
   redis:
     image: redis:7-alpine
     container_name: scholarfeed-redis
+    restart: unless-stopped
     ports:
       - "6379:6379"
     healthcheck:
@@ -33,6 +35,7 @@ services:
       context: ./Backend
       dockerfile: Dockerfile
     container_name: scholarfeed-api
+    restart: unless-stopped
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-scholarfeed}:${POSTGRES_PASSWORD:-scholarfeed}@postgres:5432/${POSTGRES_DB:-scholarfeed}
       REDIS_URL: redis://redis:6379/0
@@ -56,6 +59,7 @@ services:
       context: ./Backend
       dockerfile: Dockerfile
     container_name: scholarfeed-worker
+    restart: unless-stopped
     command: celery -A scheduler.celery_app worker --beat --loglevel=info
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-scholarfeed}:${POSTGRES_PASSWORD:-scholarfeed}@postgres:5432/${POSTGRES_DB:-scholarfeed}
